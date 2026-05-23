@@ -33,7 +33,7 @@ async def create_session(
     data: SessionCreateRequest,
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    agents = data.agents or (["Orchestrator", "Claude Code", "Codex"] if data.type == "group" else ["Claude Code"])
+    agents = data.agents or (["Orchestrator", "BugWe", "Claude", "Codex"] if data.type == "group" else ["BugWe"])
     now = datetime.utcnow()
     session = ChatSession(
         name=data.name,

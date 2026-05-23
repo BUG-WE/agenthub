@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters.openai_adapter import build_mock_response, call_llm_stream
+from ..agents.registry import list_group_agents
 from ..models import ChatMessage, ChatSession
 from ..schemas import avatar_for_sender, serialize_message
 
@@ -46,7 +47,7 @@ class AgentDispatcher:
         if is_group:
             await self._run_group_flow(session, history, user_content, db_session)
         else:
-            agents = list(session.agents or []) or ["Claude Code"]
+            agents = list(session.agents or []) or ["BugWe"]
             await self._run_single_flow(session, history, user_content, agents[0], db_session)
 
         await db_session.commit()
@@ -85,22 +86,16 @@ class AgentDispatcher:
         )
         prompt_history = [*prompt_history, {"role": "assistant", "content": orchestrator.content, "sender": "Orchestrator"}]
 
-        claude = await self._stream_agent_reply(
-            session=session,
-            model_name="Claude Code",
-            history=prompt_history,
-            user_content=user_content,
-            db_session=db_session,
-        )
-        prompt_history = [*prompt_history, {"role": "assistant", "content": claude.content, "sender": "Claude Code"}]
-
-        await self._stream_agent_reply(
-            session=session,
-            model_name="Codex",
-            history=prompt_history,
-            user_content=user_content,
-            db_session=db_session,
-        )
+        # Chain through all group-enabled agents from the registry
+        for agent_meta in list_group_agents():
+            reply = await self._stream_agent_reply(
+                session=session,
+                model_name=agent_meta.name,
+                history=prompt_history,
+                user_content=user_content,
+                db_session=db_session,
+            )
+            prompt_history = [*prompt_history, {"role": "assistant", "content": reply.content, "sender": agent_meta.name}]
 
     async def _stream_agent_reply(
         self,

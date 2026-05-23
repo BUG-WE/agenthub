@@ -21,16 +21,10 @@ class ChatInboundMessage(BaseModel):
     content: str = Field(min_length=1)
 
 
-SENDER_AVATARS: dict[str, str] = {
-    "User": "\U0001F468\u200d\U0001F4BB",
-    "Orchestrator": "\U0001F916",
-    "Claude Code": "\U0001F985",
-    "Codex": "\U0001F3A8",
-}
-
-
 def avatar_for_sender(sender: str) -> str:
-    return SENDER_AVATARS.get(sender, "\U0001F464")
+    """Resolve a sender name to an emoji \u2014 uses the agent registry."""
+    from .agents.registry import avatar_for  # noqa: PLC0415  (lazy import to avoid circular deps)
+    return avatar_for(sender)
 
 
 def _isoformat(value: datetime | None) -> str | None:

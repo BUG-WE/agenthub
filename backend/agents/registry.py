@@ -1,0 +1,113 @@
+"""Agent registry — single source of truth for all available agents."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class AgentMeta:
+    """Immutable metadata for one Agent."""
+
+    name: str
+    avatar: str
+    description: str = ""               # shown in @mention picker
+    provider: str = "vllm"              # vllm | anthropic | openai | placeholder
+    model: str = ""                     # model name override (empty = use default)
+    system_prompt: str = ""             # role-specific prompt
+    enabled: bool = True                # whether this agent is selectable
+    group_chain: bool = False           # participates in sequential group flow
+
+
+# ── Agent definitions ──────────────────────────────────────────────────────────────
+
+AGENTS: list[AgentMeta] = [
+    AgentMeta(
+        name="BugWe",
+        avatar="\U0001F41B",            # 🐛
+        description="BugWe 代码生成助手 — 基于 vLLM 本地部署",
+        provider="vllm",
+        system_prompt=(
+            "你是 BugWe，一个高效的代码生成与问题分析 Agent。"
+            "你擅长根据需求快速生成高质量代码，定位 Bug 并提供修复方案。"
+            "请用中文解释你的思路，然后给出代码或解决方案。"
+        ),
+        group_chain=True,
+    ),
+    AgentMeta(
+        name="Claude",
+        avatar="\U0001F9E0",            # 🧠
+        description="Anthropic Claude — 深度推理与长文理解",
+        provider="anthropic",
+        system_prompt=(
+            "你是 Claude，Anthropic 的深度推理模型。"
+            "你擅长复杂逻辑分析、长文档理解和安全性审查。"
+            "请用中文回复，保持专业和准确。"
+        ),
+        group_chain=True,
+    ),
+    AgentMeta(
+        name="Codex",
+        avatar="\U0001F3A8",            # 🎨
+        description="Codex 代码审查与优化专家",
+        provider="openai",
+        system_prompt=(
+            "你是 Codex，一个专业的代码审查 Agent。"
+            "你擅长发现代码问题、提出优化建议、生成 diff 补丁。"
+            "请用中文回复，指出问题并给出改进方案。"
+        ),
+        group_chain=True,
+    ),
+    AgentMeta(
+        name="Qwen",
+        avatar="☁️",          # ☁️
+        description="通义千问 Qwen — 阿里云大模型",
+        provider="qwen",
+        system_prompt=(
+            "你是 Qwen，阿里云通义千问大模型。"
+            "你擅长中文理解和多轮对话。请用中文回复。"
+        ),
+    ),
+    AgentMeta(
+        name="Orchestrator",
+        avatar="\U0001F916",            # 🤖
+        description="任务协调器 — 拆解复杂需求并调度 Agent 协作",
+        provider="vllm",                # Orchestrator also uses vLLM by default
+        system_prompt=(
+            "你是 AgentHub 的任务协调器 (Orchestrator)。"
+            "当收到用户的需求时，你需要：\n"
+            "1. 简要分析用户需求\n"
+            "2. 将任务拆解为清晰的步骤\n"
+            "3. 指明每个步骤由哪个 Agent 负责\n"
+            "可用的 Agent 包括：BugWe（代码生成）、Claude（深度推理）、Codex（代码审查）、Qwen（中文对话）。\n"
+            "请用中文回复，保持简洁专业。"
+        ),
+    ),
+]
+
+
+# ── Lookup helpers ────────────────────────────────────────────────────────────────
+
+_registry: dict[str, AgentMeta] = {a.name: a for a in AGENTS}
+
+
+def get_agent(name: str) -> AgentMeta | None:
+    """Look up an agent by exact name. Returns None if not found."""
+    return _registry.get(name)
+
+
+def list_agents(*, enabled_only: bool = True) -> list[AgentMeta]:
+    """Return all agents, optionally filtering out disabled ones."""
+    agents = [a for a in AGENTS if a.enabled] if enabled_only else list(AGENTS)
+    return agents
+
+
+def list_group_agents() -> list[AgentMeta]:
+    """Agents that participate in sequential group-chain flow."""
+    return [a for a in AGENTS if a.group_chain and a.enabled]
+
+
+def avatar_for(name: str) -> str:
+    """Return the avatar emoji for a named agent (fallback: generic person)."""
+    agent = _registry.get(name)
+    return agent.avatar if agent else "\U0001F464"

@@ -1,10 +1,18 @@
-from contextlib import asynccontextmanager
+from __future__ import annotations
 
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .database import close_db, init_db
-from .routers import chat, sessions
+# Load .env from backend directory
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+from .database import close_db, init_db  # noqa: E402
+from .routers import agents, chat, sessions  # noqa: E402
 
 
 @asynccontextmanager
@@ -18,11 +26,17 @@ app = FastAPI(title="AgentHub", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
     allow_credentials=True,
 )
 
 app.include_router(sessions.router, prefix="/api")
+app.include_router(agents.router, prefix="/api")
 app.include_router(chat.router)
