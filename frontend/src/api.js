@@ -6,11 +6,13 @@ export async function fetchSessions() {
   return res.json()
 }
 
-export async function createSession(name, type = 'single') {
+export async function createSession(name, type = 'single', agents = null) {
+  const body = { name, type }
+  if (agents) body.agents = agents
   const res = await fetch(`${API_BASE}/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, type }),
+    body: JSON.stringify(body),
   })
   if (!res.ok) throw new Error(`Failed to create session: ${res.status}`)
   return res.json()

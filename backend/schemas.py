@@ -31,6 +31,14 @@ def _isoformat(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
+def _is_demo_artifact(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("title") == "agenthub-preview.diff"
+
+
+def _is_demo_deployment(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("url") == "https://preview.agenthub.local/live"
+
+
 def serialize_session(session: Any, preview: str | None = None) -> dict[str, Any]:
     agents = list(session.agents or [])
     return {
@@ -47,6 +55,9 @@ def serialize_session(session: Any, preview: str | None = None) -> dict[str, Any
 
 
 def serialize_message(message: Any) -> dict[str, Any]:
+    artifact = message.artifact
+    deployment = message.deployment
+
     return {
         "id": message.id,
         "session_id": message.session_id,
@@ -55,6 +66,6 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "content": message.content,
         "is_user": bool(message.is_user),
         "task_status": message.task_status,
-        "artifact": message.artifact,
-        "deployment": message.deployment,
+        "artifact": None if _is_demo_artifact(artifact) else artifact,
+        "deployment": None if _is_demo_deployment(deployment) else deployment,
     }

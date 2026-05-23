@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..adapters.openai_adapter import build_mock_response, call_llm_stream
+from ..adapters.openai_adapter import call_llm_stream
 from ..agents.registry import list_group_agents
 from ..models import ChatMessage, ChatSession
 from ..schemas import avatar_for_sender, serialize_message
@@ -106,7 +106,6 @@ class AgentDispatcher:
         db_session: AsyncSession,
     ) -> _StreamState:
         prompt_messages = self._build_prompt_messages(history, user_content)
-        bundle = build_mock_response(prompt_messages, model_name)
         state = _StreamState()
 
         message = ChatMessage(
@@ -115,9 +114,9 @@ class AgentDispatcher:
             avatar=avatar_for_sender(model_name),
             content="",
             is_user=False,
-            task_status=bundle.get("task_status"),
-            artifact=bundle.get("artifact"),
-            deployment=bundle.get("deployment"),
+            task_status=None,
+            artifact=None,
+            deployment=None,
         )
         db_session.add(message)
         await db_session.flush()
@@ -129,11 +128,7 @@ class AgentDispatcher:
             await db_session.flush()
             await self._broadcast(db_session, session.id, serialize_message(message))
 
-        final_payload = build_mock_response(prompt_messages, model_name)
-        message.content = state.content or final_payload["text"]
-        message.task_status = final_payload.get("task_status")
-        message.artifact = final_payload.get("artifact")
-        message.deployment = final_payload.get("deployment")
+        message.content = state.content
 
         await self._touch_session(session, message.content)
         await db_session.flush()

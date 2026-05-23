@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
+import AgentPicker from './components/AgentPicker'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
 import { fetchSessions, createSession, fetchMessages } from './api'
 import useWebSocket from './hooks/useWebSocket'
@@ -10,6 +11,7 @@ export default function App() {
   const [activeSessionId, setActiveSessionId] = useState(null)
   const [messages, setMessages] = useState([])
   const [drawerArtifact, setDrawerArtifact] = useState(null)
+  const [showPicker, setShowPicker] = useState(false)
 
   const activeSession = sessions.find(s => s.id === activeSessionId) || null
 
@@ -92,9 +94,18 @@ export default function App() {
   }
 
   // ─── Create new session ─────────────────────────────────────────────────────
-  const handleCreateSession = async () => {
+  const handleOpenPicker = () => {
+    setShowPicker(true)
+  }
+
+  const handleAgentSelect = async (agent) => {
+    setShowPicker(false)
     try {
-      const newSession = await createSession(`新对话 ${sessions.length + 1}`, 'single')
+      const newSession = await createSession(
+        `与 ${agent.name} 的对话`,
+        'single',
+        [agent.name]
+      )
       setSessions(prev => [newSession, ...prev])
       setActiveSessionId(newSession.id)
     } catch (err) {
@@ -130,8 +141,14 @@ export default function App() {
         sessions={sessions}
         activeId={activeSessionId}
         onSelect={handleSelectSession}
-        onCreate={handleCreateSession}
+        onCreate={handleOpenPicker}
       />
+      {showPicker && (
+        <AgentPicker
+          onSelect={handleAgentSelect}
+          onClose={() => setShowPicker(false)}
+        />
+      )}
       <ChatPanel
         session={activeSession}
         messages={messages}
