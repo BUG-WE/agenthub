@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -12,11 +12,15 @@ class AgentMeta:
     name: str
     avatar: str
     description: str = ""               # shown in @mention picker
-    provider: str = "vllm"              # vllm | anthropic | openai | placeholder
+    tags: list[str] | None = None       # UI labels
+    provider: str = "vllm"              # vllm | anthropic | openai | qwen | claude_code | codex_cli | openai_compatible
     model: str = ""                     # model name override (empty = use default)
     system_prompt: str = ""             # role-specific prompt
     enabled: bool = True                # whether this agent is selectable
     group_chain: bool = False           # participates in sequential group flow
+    api_base: str = ""                  # OpenAI-compatible endpoint for custom agents
+    api_key: str = ""                   # API key for custom agents
+    custom: bool = False                # whether it is user-created
 
 
 # ── Agent definitions ──────────────────────────────────────────────────────────────
@@ -59,6 +63,29 @@ AGENTS: list[AgentMeta] = [
         group_chain=True,
     ),
     AgentMeta(
+        name="Claude Code",
+        avatar="\U0001F9EA",
+        description="Claude Code CLI — Anthropic 编程 Agent 平台",
+        tags=["Claude Code", "CLI Agent"],
+        provider="claude_code",
+        model="claude-sonnet-4-5",
+        system_prompt=(
+            "你是 Claude Code，一个通过 Claude Code CLI 运行的编程 Agent。"
+            "你擅长理解代码库、规划修改、解释变更，并用中文清晰回复。"
+        ),
+    ),
+    AgentMeta(
+        name="Codex CLI",
+        avatar="\U0001F4BB",
+        description="OpenAI Codex CLI — 本地非交互式编码 Agent",
+        tags=["Codex", "CLI Agent"],
+        provider="codex_cli",
+        system_prompt=(
+            "你是 Codex CLI，一个本地非交互式编码 Agent。"
+            "你擅长代码审查、修复和实现任务，并用中文简洁回复。"
+        ),
+    ),
+    AgentMeta(
         name="Qwen",
         avatar="☁️",          # ☁️
         description="通义千问 Qwen — 阿里云大模型",
@@ -79,7 +106,7 @@ AGENTS: list[AgentMeta] = [
             "1. 简要分析用户需求\n"
             "2. 将任务拆解为清晰的步骤\n"
             "3. 指明每个步骤由哪个 Agent 负责\n"
-            "可用的 Agent 包括：BugWe（代码生成）、Claude（深度推理）、Codex（代码审查）、Qwen（中文对话）。\n"
+            "可用的 Agent 包括：BugWe（代码生成）、Claude（深度推理）、Codex（代码审查）、Claude Code（编程 Agent）、Codex CLI（本地编码 Agent）、Qwen（中文对话）。\n"
             "请用中文回复，保持简洁专业。"
         ),
     ),
@@ -94,6 +121,24 @@ _registry: dict[str, AgentMeta] = {a.name: a for a in AGENTS}
 def get_agent(name: str) -> AgentMeta | None:
     """Look up an agent by exact name. Returns None if not found."""
     return _registry.get(name)
+
+
+def agent_meta_from_custom(agent: object) -> AgentMeta:
+    """Convert a persisted CustomAgent row into registry-style metadata."""
+    return AgentMeta(
+        name=getattr(agent, "name"),
+        avatar=getattr(agent, "avatar"),
+        description=getattr(agent, "description", ""),
+        tags=list(getattr(agent, "tags", []) or []),
+        provider=getattr(agent, "provider", "openai_compatible"),
+        model=getattr(agent, "model", ""),
+        system_prompt=getattr(agent, "system_prompt", ""),
+        enabled=bool(getattr(agent, "enabled", True)),
+        group_chain=bool(getattr(agent, "group_chain", False)),
+        api_base=getattr(agent, "api_base", ""),
+        api_key=getattr(agent, "api_key", ""),
+        custom=True,
+    )
 
 
 def list_agents(*, enabled_only: bool = True) -> list[AgentMeta]:

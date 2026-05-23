@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 class SessionCreateRequest(BaseModel):
@@ -14,11 +14,70 @@ class SessionCreateRequest(BaseModel):
     agents: list[str] = Field(default_factory=list)
 
 
+class SessionUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    status: Literal["active", "archived"] | None = None
+    pinned: bool | None = None
+
+
 class ChatInboundMessage(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     session_id: int | None = Field(default=None, validation_alias=AliasChoices("session_id", "sessionId"))
     content: str = Field(min_length=1)
+
+
+class AgentCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str = Field(min_length=1, max_length=64)
+    avatar: str = Field(default="🤖", min_length=1, max_length=32)
+    description: str = Field(default="", max_length=500)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli"] = "openai_compatible"
+    api_base: str = Field(default="", validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
+    api_key: str = Field(default="", validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
+    model: str = Field(default="", max_length=255)
+    system_prompt: str = Field(
+        default="",
+        validation_alias=AliasChoices("system_prompt", "systemPrompt"),
+        max_length=4000,
+    )
+
+    @model_validator(mode="after")
+    def validate_provider_config(self) -> "AgentCreateRequest":
+        if self.provider in {"openai_compatible", "anthropic"}:
+            if not self.api_base.strip() or not self.api_key.strip() or not self.model.strip():
+                raise ValueError("API Base、API Key 和底层模型名称都不能为空")
+        return self
+
+
+class AgentConnectionTestRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli"] = "openai_compatible"
+    api_base: str = Field(default="", validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
+    api_key: str = Field(default="", validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
+    model: str = Field(default="", max_length=255)
+
+
+class AgentUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    avatar: str | None = Field(default=None, min_length=1, max_length=32)
+    description: str | None = Field(default=None, max_length=500)
+    tags: list[str] | None = Field(default=None, max_length=8)
+    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli"] | None = None
+    api_base: str | None = Field(default=None, validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
+    api_key: str | None = Field(default=None, validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
+    model: str | None = Field(default=None, max_length=255)
+    system_prompt: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("system_prompt", "systemPrompt"),
+        max_length=4000,
+    )
 
 
 def avatar_for_sender(sender: str) -> str:
@@ -49,8 +108,26 @@ def serialize_session(session: Any, preview: str | None = None) -> dict[str, Any
         "agents": agents,
         "preview": preview if preview is not None else getattr(session, "preview", ""),
         "unread": int(getattr(session, "unread", 0) or 0),
+        "status": getattr(session, "status", "active") or "active",
+        "pinned": bool(getattr(session, "pinned", False)),
+        "archived_at": _isoformat(getattr(session, "archived_at", None)),
         "created_at": _isoformat(getattr(session, "created_at", None)),
         "last_active_at": _isoformat(getattr(session, "last_active_at", None)),
+    }
+
+
+def serialize_agent(agent: Any) -> dict[str, Any]:
+    return {
+        "name": agent.name,
+        "avatar": agent.avatar,
+        "description": agent.description,
+        "provider": agent.provider,
+        "model": getattr(agent, "model", ""),
+        "tags": list(getattr(agent, "tags", []) or []),
+        "apiBase": getattr(agent, "api_base", ""),
+        "systemPrompt": getattr(agent, "system_prompt", ""),
+        "groupChain": bool(getattr(agent, "group_chain", False)),
+        "custom": bool(getattr(agent, "custom", False)),
     }
 
 

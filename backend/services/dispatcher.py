@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters.openai_adapter import call_llm_stream
-from ..agents.registry import list_group_agents
-from ..models import ChatMessage, ChatSession
+from ..agents.registry import agent_meta_from_custom, get_agent, list_group_agents
+from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
 
 
@@ -39,6 +39,9 @@ class AgentDispatcher:
             raise ValueError("content cannot be empty")
 
         await self._touch_session(session, user_content)
+        if getattr(session, "status", "active") == "archived":
+            session.status = "active"
+            session.archived_at = None
         await db_session.flush()
 
         is_group = self._is_group_session(session, user_content)
@@ -107,11 +110,12 @@ class AgentDispatcher:
     ) -> _StreamState:
         prompt_messages = self._build_prompt_messages(history, user_content)
         state = _StreamState()
+        agent_meta = await self._resolve_agent(db_session, model_name)
 
         message = ChatMessage(
             session_id=session.id,
             sender=model_name,
-            avatar=avatar_for_sender(model_name),
+            avatar=agent_meta.avatar if agent_meta else avatar_for_sender(model_name),
             content="",
             is_user=False,
             task_status=None,
@@ -122,7 +126,7 @@ class AgentDispatcher:
         await db_session.flush()
         await self._broadcast(db_session, session.id, serialize_message(message))
 
-        async for chunk in call_llm_stream(prompt_messages, model_name):
+        async for chunk in call_llm_stream(prompt_messages, model_name, agent_override=agent_meta):
             state.content += chunk
             message.content = state.content
             await db_session.flush()
@@ -147,6 +151,16 @@ class AgentDispatcher:
 
     async def _get_session(self, db_session: AsyncSession, session_id: int) -> ChatSession | None:
         return await db_session.get(ChatSession, session_id)
+
+    async def _resolve_agent(self, db_session: AsyncSession, name: str):
+        builtin = get_agent(name)
+        if builtin is not None:
+            return builtin
+
+        stmt = select(CustomAgent).where(CustomAgent.name == name, CustomAgent.enabled.is_(True))
+        result = await db_session.execute(stmt)
+        custom = result.scalar_one_or_none()
+        return agent_meta_from_custom(custom) if custom is not None else None
 
     async def _load_session_messages(self, db_session: AsyncSession, session_id: int) -> list[dict[str, Any]]:
         stmt = select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())

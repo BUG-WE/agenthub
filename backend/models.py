@@ -19,6 +19,9 @@ class ChatSession(Base):
     agents: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     preview: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     unread: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
     last_active_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow, index=True)
 
@@ -44,3 +47,22 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow, index=True)
 
     session: Mapped[ChatSession] = relationship(back_populates="messages")
+
+
+class CustomAgent(Base):
+    __tablename__ = "custom_agents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    avatar: Mapped[str] = mapped_column(String(32), nullable=False, default="🤖")
+    description: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_compatible")
+    api_base: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    api_key: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(255), nullable=False)
+    system_prompt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    group_chain: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

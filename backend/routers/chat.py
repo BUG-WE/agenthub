@@ -125,6 +125,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: int | None = None
                     )
                     db_session.add(user_message)
                     session.preview = content[:160]
+                    if getattr(session, "status", "active") == "archived":
+                        session.status = "active"
+                        session.archived_at = None
                     session.last_active_at = datetime.utcnow()
                     await db_session.flush()
                     await manager.broadcast_session(active_session_id, serialize_message(user_message))

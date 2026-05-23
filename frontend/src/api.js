@@ -24,8 +24,75 @@ export async function fetchMessages(sessionId) {
   return res.json()
 }
 
+export async function updateSession(sessionId, updates) {
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+  if (!res.ok) throw new Error(`Failed to update session: ${res.status}`)
+  return res.json()
+}
+
+export async function deleteSession(sessionId) {
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`)
+}
+
 export async function fetchAgents() {
   const res = await fetch(`${API_BASE}/agents`)
   if (!res.ok) throw new Error(`Failed to fetch agents: ${res.status}`)
+  return res.json()
+}
+
+export async function createAgent(agent) {
+  const res = await fetch(`${API_BASE}/agents`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(agent),
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to create agent: ${res.status}`)
+  }
+  return res.json()
+}
+
+export async function testAgentConnection(agent) {
+  const res = await fetch(`${API_BASE}/agents/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(agent),
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to test agent connection: ${res.status}`)
+  }
+  return res.json()
+}
+
+export async function testSavedAgentConnection(agentName) {
+  const res = await fetch(`${API_BASE}/agents/${encodeURIComponent(agentName)}/test`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to test saved agent connection: ${res.status}`)
+  }
+  return res.json()
+}
+
+export async function updateAgent(agentName, updates) {
+  const res = await fetch(`${API_BASE}/agents/${encodeURIComponent(agentName)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to update agent: ${res.status}`)
+  }
   return res.json()
 }

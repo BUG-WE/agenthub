@@ -1,18 +1,186 @@
 import { useState } from 'react'
-import { Search, ChevronDown, Plus, Hash, X, Users, Check } from 'lucide-react'
+import {
+  Archive,
+  Bot,
+  Check,
+  ChevronDown,
+  Edit3,
+  Loader2,
+  MoreHorizontal,
+  Hash,
+  KeyRound,
+  MessageCircle,
+  Plus,
+  Pin,
+  PinOff,
+  Search,
+  Signal,
+  Settings2,
+  Sparkles,
+  Trash2,
+  RotateCcw,
+  Users,
+  X,
+} from 'lucide-react'
 
-/* ── Status dot ─────────────────────────────────────────────────────────────── */
 function StatusDot({ status }) {
   const base = 'inline-block w-2 h-2 rounded-full shrink-0'
   switch (status) {
     case 'processing': return <span className={`${base} bg-amber-400 animate-pulse`} />
-    case 'success':   return <span className={`${base} bg-emerald-500`} />
-    case 'failed':    return <span className={`${base} bg-red-500`} />
-    default:          return <span className={`${base} bg-slate-300`} />
+    case 'success': return <span className={`${base} bg-emerald-500`} />
+    case 'failed': return <span className={`${base} bg-red-500`} />
+    default: return <span className={`${base} bg-slate-300`} />
   }
 }
 
-/* ── Create Task Modal ──────────────────────────────────────────────────────── */
+function TaskActionsMenu({ task, onArchive, onRestore, onTogglePin, onDelete, onClose }) {
+  const isArchived = task.status === 'archived'
+
+  return (
+    <div className="absolute right-1 top-8 z-30 w-40 rounded-lg border border-[#dee0e3] bg-white shadow-xl py-1">
+      <button
+        onClick={() => {
+          onTogglePin(task.id)
+          onClose()
+        }}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 hover:bg-slate-50 transition-colors"
+      >
+        {task.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+        <span>{task.pinned ? '取消置顶' : '置顶'}</span>
+      </button>
+      <button
+        onClick={() => {
+          isArchived ? onRestore(task.id) : onArchive(task.id)
+          onClose()
+        }}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 hover:bg-slate-50 transition-colors"
+      >
+        {isArchived ? <RotateCcw size={13} /> : <Archive size={13} />}
+        <span>{isArchived ? '恢复待处理' : '标记完成'}</span>
+      </button>
+      <button
+        onClick={() => {
+          if (window.confirm(`确定删除「${task.title}」吗？该操作会同时删除消息记录。`)) {
+            onDelete(task.id)
+            onClose()
+          }
+        }}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] text-red-500 hover:bg-red-50 transition-colors"
+      >
+        <Trash2 size={13} />
+        <span>删除</span>
+      </button>
+    </div>
+  )
+}
+
+function TaskRow({ task, activeId, icon, onSelect, onArchive, onRestore, onTogglePin, onDelete }) {
+  const [showActions, setShowActions] = useState(false)
+  const isActive = activeId === task.id
+
+  return (
+    <div className="relative group">
+      <div
+        className={`w-full flex items-center gap-2.5 rounded-lg transition-all ${
+          isActive ? 'bg-[#e4edff]' : 'hover:bg-white/60'
+        }`}
+      >
+        <button
+          onClick={() => onSelect(task.id)}
+          className="min-w-0 flex-1 flex items-center gap-2.5 px-2.5 py-2 text-left"
+        >
+          {icon(isActive)}
+          {task.pinned && <Pin size={11} className={isActive ? 'text-[#3370ff]' : 'text-slate-400'} />}
+          <span className={`flex-1 text-[13px] truncate ${isActive ? 'text-[#3370ff] font-medium' : 'text-slate-600'}`}>{task.title}</span>
+          <StatusDot status={task.task_status} />
+        </button>
+        <button
+          onClick={(event) => {
+            event.stopPropagation()
+            setShowActions(prev => !prev)
+          }}
+          className={`mr-1 p-1 rounded-md text-slate-400 hover:text-[#3370ff] hover:bg-white transition-all ${
+            showActions ? 'bg-white text-[#3370ff]' : ''
+          }`}
+          title="任务操作"
+        >
+          <MoreHorizontal size={14} />
+        </button>
+      </div>
+      {showActions && (
+        <TaskActionsMenu
+          task={task}
+          onArchive={onArchive}
+          onRestore={onRestore}
+          onTogglePin={onTogglePin}
+          onDelete={onDelete}
+          onClose={() => setShowActions(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+function ModalShell({ title, icon, children, footer, onClose, width = 'w-[420px]' }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/15" onClick={onClose}>
+      <div className={`${width} bg-white rounded-2xl shadow-2xl overflow-hidden`} onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            {icon}
+            <h3 className="text-[15px] font-semibold text-slate-800">{title}</h3>
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="p-5 space-y-4">{children}</div>
+        <div className="px-5 py-3 bg-slate-50 border-t border-[#dee0e3] flex justify-end gap-2">{footer}</div>
+      </div>
+    </div>
+  )
+}
+
+function TextField({ label, value, onChange, placeholder, type = 'text', autoFocus = false }) {
+  return (
+    <label className="block">
+      <span className="block text-xs font-medium text-slate-500 mb-2">{label}</span>
+      <input
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        type={type}
+        placeholder={placeholder}
+        autoFocus={autoFocus}
+        className="w-full px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
+      />
+    </label>
+  )
+}
+
+function SelectField({ label, value, onChange, options }) {
+  return (
+    <label className="block">
+      <span className="block text-xs font-medium text-slate-500 mb-2">{label}</span>
+      <select
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        className="w-full px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
+      >
+        {options.map(option => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+const CUSTOM_PROVIDER_OPTIONS = [
+  { value: 'openai_compatible', label: 'OpenAI-compatible' },
+  { value: 'anthropic', label: 'Anthropic Claude' },
+  { value: 'claude_code', label: 'Claude Code CLI' },
+  { value: 'codex_cli', label: 'Codex CLI' },
+]
+
 function CreateTaskModal({ agents, onSubmit, onClose }) {
   const [agentId, setAgentId] = useState(agents[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -24,45 +192,39 @@ function CreateTaskModal({ agents, onSubmit, onClose }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/15" onClick={onClose}>
-      <div className="w-[380px] bg-white rounded-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between">
-          <h3 className="text-[15px] font-semibold text-slate-800">新建独立任务</h3>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"><X size={16} /></button>
-        </div>
-        <div className="p-5 space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-2">选择父级 Agent</label>
-            <div className="space-y-1">
-              {agents.map(a => (
-                <button key={a.id} onClick={() => setAgentId(a.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all border ${
-                    agentId === a.id ? 'border-[#3370ff] bg-[#e4edff]' : 'border-[#dee0e3] hover:border-slate-300 bg-white'
-                  }`}>
-                  <span className="text-lg">{a.emoji}</span>
-                  <span className="text-sm font-medium text-slate-700">{a.name}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-2">任务描述</label>
-            <input value={title} onChange={e => setTitle(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSubmit()}
-              placeholder="例如：React 登录页开发" autoFocus
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all" />
-          </div>
-        </div>
-        <div className="px-5 py-3 bg-slate-50 border-t border-[#dee0e3] flex justify-end gap-2">
+    <ModalShell
+      title="新建独立任务"
+      icon={<Hash size={17} className="text-[#3370ff]" />}
+      onClose={onClose}
+      footer={(
+        <>
           <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">取消</button>
-          <button onClick={handleSubmit} disabled={!title.trim()}
-            className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">创建任务</button>
+          <button onClick={handleSubmit} disabled={!title.trim()} className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">创建任务</button>
+        </>
+      )}
+    >
+      <div>
+        <label className="block text-xs font-medium text-slate-500 mb-2">选择父级 Agent</label>
+        <div className="space-y-1 max-h-[220px] overflow-y-auto">
+          {agents.map(agent => (
+            <button
+              key={agent.id}
+              onClick={() => setAgentId(agent.id)}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all border ${
+                agentId === agent.id ? 'border-[#3370ff] bg-[#e4edff]' : 'border-[#dee0e3] hover:border-slate-300 bg-white'
+              }`}
+            >
+              <span className="text-lg">{agent.emoji}</span>
+              <span className="text-sm font-medium text-slate-700">{agent.name}</span>
+            </button>
+          ))}
         </div>
       </div>
-    </div>
+      <TextField label="任务描述" value={title} onChange={setTitle} placeholder="例如：React 登录页开发" autoFocus />
+    </ModalShell>
   )
 }
 
-/* ── Create Group Chat Modal ────────────────────────────────────────────────── */
 function CreateGroupModal({ agents, onSubmit, onClose }) {
   const [title, setTitle] = useState('')
   const [selected, setSelected] = useState(new Set())
@@ -82,82 +244,490 @@ function CreateGroupModal({ agents, onSubmit, onClose }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/15" onClick={onClose}>
-      <div className="w-[400px] bg-white rounded-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Users size={18} className="text-[#3370ff]" />
-            <h3 className="text-[15px] font-semibold text-slate-800">创建群聊</h3>
-          </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"><X size={16} /></button>
+    <ModalShell
+      title="创建群聊"
+      icon={<Users size={18} className="text-[#3370ff]" />}
+      onClose={onClose}
+      width="w-[440px]"
+      footer={(
+        <>
+          <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">取消</button>
+          <button onClick={handleSubmit} disabled={!title.trim() || selected.size === 0} className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">创建群聊</button>
+        </>
+      )}
+    >
+      <TextField label="群聊名称" value={title} onChange={setTitle} placeholder="例如：登录页全栈开发小组" autoFocus />
+      <div>
+        <label className="block text-xs font-medium text-slate-500 mb-2">选择参与 Agent ({selected.size} 个已选)</label>
+        <div className="space-y-1 max-h-[260px] overflow-y-auto">
+          {agents.map(agent => {
+            const isSelected = selected.has(agent.id)
+            return (
+              <button
+                key={agent.id}
+                onClick={() => toggleAgent(agent.id)}
+                className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl text-left transition-all border ${
+                  isSelected ? 'border-[#3370ff] bg-[#e4edff]' : 'border-[#dee0e3] hover:border-slate-300 bg-white'
+                }`}
+              >
+                <span className="text-lg shrink-0">{agent.emoji}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[13px] font-medium text-slate-700">{agent.name}</div>
+                  <div className="text-[11px] text-slate-400 truncate">{agent.tags.join(' · ')}</div>
+                </div>
+                <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-all ${
+                  isSelected ? 'bg-[#3370ff] border-[#3370ff]' : 'border-[#dee0e3]'
+                }`}>
+                  {isSelected && <Check size={12} className="text-white" />}
+                </div>
+              </button>
+            )
+          })}
         </div>
+      </div>
+    </ModalShell>
+  )
+}
 
-        <div className="p-5 space-y-4">
-          {/* Group name */}
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-2">群聊名称</label>
-            <input value={title} onChange={e => setTitle(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSubmit()}
-              placeholder="例如：登录页全栈开发小组" autoFocus
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all" />
-          </div>
+function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
+  const [form, setForm] = useState({
+    name: '',
+    avatar: '🤖',
+    provider: 'openai_compatible',
+    model: '',
+    apiBase: '',
+    apiKey: '',
+    description: '',
+    systemPrompt: '',
+  })
+  const [error, setError] = useState('')
+  const [testResult, setTestResult] = useState(null)
+  const [testing, setTesting] = useState(false)
+  const [saving, setSaving] = useState(false)
 
-          {/* Agent multi-select */}
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-2">选择参与 Agent ({selected.size} 个已选)</label>
-            <div className="space-y-1 max-h-[240px] overflow-y-auto">
-              {agents.map(a => {
-                const isSel = selected.has(a.id)
-                return (
-                  <button key={a.id} onClick={() => toggleAgent(a.id)}
-                    className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl text-left transition-all border ${
-                      isSel ? 'border-[#3370ff] bg-[#e4edff]' : 'border-[#dee0e3] hover:border-slate-300 bg-white'
-                    }`}>
-                    <span className="text-lg shrink-0">{a.emoji}</span>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium text-slate-700">{a.name}</div>
-                      <div className="text-[11px] text-slate-400 truncate">{a.tags.join(' · ')}</div>
-                    </div>
-                    <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-all ${
-                      isSel ? 'bg-[#3370ff] border-[#3370ff]' : 'border-[#dee0e3]'
-                    }`}>
-                      {isSel && <Check size={12} className="text-white" />}
-                    </div>
-                  </button>
-                )
-              })}
+  const setField = (key, value) => {
+    setForm(prev => ({ ...prev, [key]: value }))
+    setTestResult(null)
+  }
+  const isCliProvider = form.provider === 'claude_code' || form.provider === 'codex_cli'
+  const isValid = form.name.trim() && (isCliProvider || (form.model.trim() && form.apiBase.trim() && form.apiKey.trim()))
+  const canTest = isCliProvider || (form.model.trim() && form.apiBase.trim() && form.apiKey.trim())
+
+  const buildPayload = () => ({
+    name: form.name.trim(),
+    avatar: form.avatar.trim() || '🤖',
+    model: form.model.trim(),
+    apiBase: form.apiBase.trim(),
+    apiKey: form.apiKey.trim(),
+    description: form.description.trim(),
+    systemPrompt: form.systemPrompt.trim(),
+    provider: form.provider,
+  })
+
+  const handleTestConnection = async () => {
+    if (!canTest || testing) return
+    setTesting(true)
+    setError('')
+    setTestResult(null)
+    try {
+      const result = await onTestConnection(buildPayload())
+      setTestResult(result)
+    } catch (err) {
+      setTestResult({ ok: false, message: err.message || '测试连接失败' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleSubmit = async () => {
+    if (!isValid || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await onSubmit(buildPayload())
+      onClose()
+    } catch (err) {
+      setError(err.message || '添加联系人失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <ModalShell
+      title="添加联系人"
+      icon={<Settings2 size={18} className="text-[#3370ff]" />}
+      onClose={onClose}
+      width="w-[520px]"
+      footer={(
+        <>
+          <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">取消</button>
+          <button onClick={handleTestConnection} disabled={!canTest || testing || saving} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm text-[#3370ff] bg-blue-50 hover:bg-blue-100 disabled:opacity-50 transition-colors">
+            {testing ? <Loader2 size={14} className="animate-spin" /> : <Signal size={14} />}
+            {testing ? '测试中...' : '测试连接'}
+          </button>
+          <button onClick={handleSubmit} disabled={!isValid || saving} className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">
+            {saving ? '添加中...' : '添加联系人'}
+          </button>
+        </>
+      )}
+    >
+      <div className="grid grid-cols-[72px_1fr] gap-3">
+        <label className="block">
+          <span className="block text-xs font-medium text-slate-500 mb-2">头像</span>
+          <input
+            value={form.avatar}
+            onChange={e => setField('avatar', e.target.value)}
+            maxLength={4}
+            className="w-full px-3 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-xl text-center outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
+          />
+        </label>
+        <TextField label="联系人名称" value={form.name} onChange={value => setField('name', value)} placeholder="例如：产品顾问" autoFocus />
+      </div>
+      <SelectField label="平台类型" value={form.provider} onChange={value => setField('provider', value)} options={CUSTOM_PROVIDER_OPTIONS} />
+      <TextField label={isCliProvider ? '底层模型名称（可选）' : '底层模型名称'} value={form.model} onChange={value => setField('model', value)} placeholder="例如：gpt-4o、qwen-plus、claude-sonnet-4-5" />
+      {!isCliProvider && (
+        <>
+          <TextField label="API Base" value={form.apiBase} onChange={value => setField('apiBase', value)} placeholder="例如：https://api.example.com/v1" />
+          <TextField label="API Key" value={form.apiKey} onChange={value => setField('apiKey', value)} placeholder="粘贴这个 Agent 使用的 API Key" type="password" />
+        </>
+      )}
+      {testResult && (
+        <div className={`text-[12px] border rounded-lg px-3 py-2 ${
+          testResult.ok
+            ? 'text-emerald-700 bg-emerald-50 border-emerald-100'
+            : 'text-red-600 bg-red-50 border-red-100'
+        }`}>
+          {testResult.ok ? '连接状态：正常' : '连接状态：失败'}
+          <div className="mt-1 break-words">{testResult.message}</div>
+        </div>
+      )}
+      <TextField label="描述" value={form.description} onChange={value => setField('description', value)} placeholder="显示在联系人列表里的说明，可选" />
+      <label className="block">
+        <span className="block text-xs font-medium text-slate-500 mb-2">系统提示词</span>
+        <textarea
+          value={form.systemPrompt}
+          onChange={e => setField('systemPrompt', e.target.value)}
+          placeholder="可选：定义这个 Agent 的角色和回复风格"
+          rows={4}
+          className="w-full resize-none px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
+        />
+      </label>
+      {error && <div className="text-[12px] text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>}
+      <div className="text-[11px] text-slate-400 bg-slate-50 border border-[#dee0e3] rounded-lg px-3 py-2">
+        名称用于联系人和会话展示；底层模型名称会保留并用于真实 API 调用。
+      </div>
+    </ModalShell>
+  )
+}
+
+function AgentDetailModal({ agent, onTestConnection, onUpdateAgent, onClose }) {
+  const [online, setOnline] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [testResult, setTestResult] = useState(null)
+  const [form, setForm] = useState({
+    name: agent.name,
+    avatar: agent.emoji || agent.avatar || '🤖',
+    provider: agent.provider || 'openai_compatible',
+    tags: (agent.tags || []).join(', '),
+    description: agent.description || '',
+    model: agent.model || '',
+    apiBase: agent.apiBase || '',
+    systemPrompt: agent.systemPrompt || '',
+  })
+
+  const setField = (key, value) => {
+    setForm(prev => ({ ...prev, [key]: value }))
+    setError('')
+  }
+
+  const parsedTags = () => form.tags.split(',').map(tag => tag.trim()).filter(Boolean).slice(0, 8)
+
+  const handleTest = async () => {
+    setTesting(true)
+    setError('')
+    setTestResult(null)
+    try {
+      const result = await onTestConnection(agent.name)
+      setTestResult(result)
+      setOnline(Boolean(result.ok))
+    } catch (err) {
+      const result = { ok: false, message: err.message || '测试连接失败' }
+      setTestResult(result)
+      setOnline(false)
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleSave = async () => {
+    if (!agent.custom || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await onUpdateAgent(agent.name, {
+        name: form.name.trim(),
+        avatar: form.avatar.trim() || '🤖',
+        provider: form.provider,
+        tags: parsedTags(),
+        description: form.description.trim(),
+        model: form.model.trim(),
+        apiBase: form.apiBase.trim(),
+        systemPrompt: form.systemPrompt.trim(),
+      })
+      setEditing(false)
+      onClose()
+    } catch (err) {
+      setError(err.message || '保存联系人失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <ModalShell
+      title="联系人详情"
+      icon={<Bot size={18} className="text-[#3370ff]" />}
+      onClose={onClose}
+      width="w-[540px]"
+      footer={(
+        <>
+          <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">关闭</button>
+          {editing ? (
+            <button onClick={handleSave} disabled={saving || !form.name.trim()} className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">
+              {saving ? '保存中...' : '保存修改'}
+            </button>
+          ) : (
+            <button onClick={handleTest} disabled={testing} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm text-[#3370ff] bg-blue-50 hover:bg-blue-100 disabled:opacity-50 transition-colors">
+              {testing ? <Loader2 size={14} className="animate-spin" /> : <Signal size={14} />}
+              {testing ? '测试中...' : '测试连接'}
+            </button>
+          )}
+        </>
+      )}
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          {editing ? (
+            <input
+              value={form.avatar}
+              onChange={e => setField('avatar', e.target.value)}
+              maxLength={4}
+              className="w-12 h-12 rounded-xl bg-slate-50 border border-[#dee0e3] text-center text-2xl outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100"
+            />
+          ) : (
+            <div className="w-12 h-12 rounded-xl bg-white border border-[#dee0e3] flex items-center justify-center text-2xl shadow-sm">{agent.emoji}</div>
+          )}
+          <div className="min-w-0">
+            {editing ? (
+              <input
+                value={form.name}
+                onChange={e => setField('name', e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-[#dee0e3] text-sm font-medium text-slate-800 outline-none focus:border-[#3370ff]"
+              />
+            ) : (
+              <h3 className="text-[16px] font-semibold text-slate-800 truncate">{agent.name}</h3>
+            )}
+            <div className="mt-1 flex items-center gap-2 text-[12px]">
+              <span className={`inline-block w-2 h-2 rounded-full ${online ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+              <span className={online ? 'text-emerald-600' : 'text-slate-400'}>{online ? '在线' : '离线'}</span>
+              <span className="text-slate-300">·</span>
+              <span className="text-slate-400">{agent.custom ? '自定义 Agent' : '内置 Agent'}</span>
             </div>
           </div>
         </div>
+        {agent.custom && (
+          <button onClick={() => setEditing(prev => !prev)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] text-slate-500 hover:text-[#3370ff] hover:bg-blue-50 transition-colors">
+            <Edit3 size={13} />
+            {editing ? '取消编辑' : '修改'}
+          </button>
+        )}
+      </div>
 
-        <div className="px-5 py-3 bg-slate-50 border-t border-[#dee0e3] flex justify-end gap-2">
-          <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">取消</button>
-          <button onClick={handleSubmit} disabled={!title.trim() || selected.size === 0}
-            className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">创建群聊</button>
+      <div>
+        <div className="text-xs font-medium text-slate-500 mb-2">标签</div>
+        {editing ? (
+          <input
+            value={form.tags}
+            onChange={e => setField('tags', e.target.value)}
+            placeholder="用逗号分隔，例如：客服, 工具调用"
+            className="w-full px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 outline-none focus:border-[#3370ff]"
+          />
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {(agent.tags || []).length ? agent.tags.map(tag => (
+              <span key={tag} className="text-[11px] px-2 py-1 rounded-md bg-slate-100 text-slate-500 font-medium">{tag}</span>
+            )) : <span className="text-[12px] text-slate-400">暂无标签</span>}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
+          <div className="text-[11px] text-slate-400 mb-1">平台类型</div>
+          {editing ? (
+            <select value={form.provider} onChange={e => setField('provider', e.target.value)} className="w-full bg-white border border-[#dee0e3] rounded-lg px-2 py-1.5 text-[12px] outline-none focus:border-[#3370ff]">
+              {CUSTOM_PROVIDER_OPTIONS.map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          ) : (
+            <div className="text-[12px] text-slate-700 truncate">{agent.provider}</div>
+          )}
+        </div>
+        <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
+          <div className="text-[11px] text-slate-400 mb-1">底层模型</div>
+          {editing ? (
+            <input value={form.model} onChange={e => setField('model', e.target.value)} className="w-full bg-white border border-[#dee0e3] rounded-lg px-2 py-1.5 text-[12px] outline-none focus:border-[#3370ff]" />
+          ) : (
+            <div className="text-[12px] text-slate-700 truncate">{agent.model || '未配置'}</div>
+          )}
+        </div>
+        <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
+          <div className="text-[11px] text-slate-400 mb-1">API Base</div>
+          {editing ? (
+            <input value={form.apiBase} onChange={e => setField('apiBase', e.target.value)} className="w-full bg-white border border-[#dee0e3] rounded-lg px-2 py-1.5 text-[12px] outline-none focus:border-[#3370ff]" />
+          ) : (
+            <div className="text-[12px] text-slate-700 truncate">{agent.apiBase || (agent.custom ? '未配置' : '系统配置')}</div>
+          )}
         </div>
       </div>
+
+      {editing ? (
+        <>
+          <TextField label="描述" value={form.description} onChange={value => setField('description', value)} placeholder="显示在联系人列表里的说明" />
+          <label className="block">
+            <span className="block text-xs font-medium text-slate-500 mb-2">系统提示词</span>
+            <textarea
+              value={form.systemPrompt}
+              onChange={e => setField('systemPrompt', e.target.value)}
+              rows={4}
+              className="w-full resize-none px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
+            />
+          </label>
+        </>
+      ) : (
+        <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
+          <div className="text-[11px] text-slate-400 mb-1">描述</div>
+          <div className="text-[12px] text-slate-700 whitespace-pre-wrap">{agent.description || '暂无描述'}</div>
+        </div>
+      )}
+
+      {testResult && (
+        <div className={`text-[12px] border rounded-lg px-3 py-2 ${
+          testResult.ok
+            ? 'text-emerald-700 bg-emerald-50 border-emerald-100'
+            : 'text-red-600 bg-red-50 border-red-100'
+        }`}>
+          {testResult.ok ? '连接状态：正常' : '连接状态：失败'}
+          <div className="mt-1 break-words">{testResult.message}</div>
+        </div>
+      )}
+      {error && <div className="text-[12px] text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>}
+    </ModalShell>
+  )
+}
+
+function QuickCreateMenu({ onChat, onGroup, onContact }) {
+  const items = [
+    { label: '新建单聊', description: '选择一个 Agent 开始对话', icon: <MessageCircle size={15} />, action: onChat },
+    { label: '新建群聊', description: '选择多个 Agent 协作', icon: <Users size={15} />, action: onGroup },
+    { label: '添加联系人', description: '配置自定义 Agent API', icon: <KeyRound size={15} />, action: onContact },
+  ]
+
+  return (
+    <div className="absolute right-4 top-14 z-40 w-[220px] rounded-xl border border-[#dee0e3] bg-white shadow-xl p-1.5">
+      {items.map(item => (
+        <button
+          key={item.label}
+          onClick={item.action}
+          className="w-full flex items-start gap-2.5 px-3 py-2.5 rounded-lg text-left hover:bg-[#f5f6f7] transition-colors"
+        >
+          <span className="mt-0.5 text-slate-400">{item.icon}</span>
+          <span className="min-w-0">
+            <span className="block text-[13px] font-medium text-slate-700">{item.label}</span>
+            <span className="block text-[11px] text-slate-400 truncate">{item.description}</span>
+          </span>
+        </button>
+      ))}
     </div>
   )
 }
 
-/* ─── Main SessionList ──────────────────────────────────────────────────────── */
 export default function SessionList({
-  agents, sessions, activeId, expandedAgentId,
-  onToggleAgent, onSelectSession, onCreateTask, onStartChat, onCreateGroup,
+  agents,
+  sessions,
+  activeId,
+  expandedAgentId,
+  onToggleAgent,
+  onSelectSession,
+  onCreateTask,
+  onStartChat,
+  onCreateGroup,
+  onAddAgent,
+  onTestAgentConnection,
+  onTestSavedAgentConnection,
+  onUpdateAgent,
+  onArchiveSession,
+  onRestoreSession,
+  onTogglePinSession,
+  onDeleteSession,
 }) {
   const [search, setSearch] = useState('')
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [showChatPicker, setShowChatPicker] = useState(false)
   const [showGroupModal, setShowGroupModal] = useState(false)
+  const [showAddAgentModal, setShowAddAgentModal] = useState(false)
+  const [showCreateMenu, setShowCreateMenu] = useState(false)
+  const [detailAgentId, setDetailAgentId] = useState(null)
   const [targetAgentId, setTargetAgentId] = useState(null)
 
-  const filteredAgents = search.trim()
-    ? agents.filter(a =>
-        a.name.toLowerCase().includes(search.toLowerCase()) ||
-        a.tags.some(t => t.toLowerCase().includes(search.toLowerCase()))
-      )
-    : agents
+  const normalizedSearch = search.trim().toLowerCase()
+  const sortedSessions = [...sessions].sort((a, b) => {
+    if (Number(Boolean(b.pinned)) !== Number(Boolean(a.pinned))) {
+      return Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+    }
+    const bTime = new Date(b.last_active_at || b.created_at || 0).getTime()
+    const aTime = new Date(a.last_active_at || a.created_at || 0).getTime()
+    if (bTime !== aTime) return bTime - aTime
+    return Number(b.id || 0) - Number(a.id || 0)
+  })
+  const sessionMatchesSearch = (session, agent) => {
+    if (!normalizedSearch) return true
+    const haystack = [
+      session.title,
+      session.name,
+      session.preview,
+      session.status === 'archived' ? '归档 已完成 archived completed' : '待处理 active',
+      agent?.name,
+      agent?.model,
+      ...(agent?.tags || []),
+    ].filter(Boolean).join(' ').toLowerCase()
+    return haystack.includes(normalizedSearch)
+  }
+  const agentMatchesSearch = (agent, tasks) => {
+    if (!normalizedSearch) return true
+    const agentText = [
+      agent.name,
+      agent.model,
+      agent.description,
+      ...(agent.tags || []),
+    ].filter(Boolean).join(' ').toLowerCase()
+    return agentText.includes(normalizedSearch) || tasks.length > 0
+  }
 
-  const groupSessions = sessions.filter(s => s.parent_agent_id === 'orchestrator_group')
+  const groupSessions = sortedSessions
+    .filter(session => session.parent_agent_id === 'orchestrator_group')
+    .filter(session => sessionMatchesSearch(session, { name: '群聊', tags: ['群聊'] }))
+  const detailAgent = agents.find(agent => agent.id === detailAgentId)
+
+  const openModal = (modal) => {
+    setShowCreateMenu(false)
+    modal()
+  }
 
   const handleCreateClick = (agentId) => {
     setTargetAgentId(agentId)
@@ -166,59 +736,93 @@ export default function SessionList({
 
   return (
     <>
-      <div className="w-[280px] border-r border-[#dee0e3] flex flex-col bg-[#f5f6f7] shrink-0">
-        {/* ── Branding ────────────────────────────────────────────────────── */}
+      <div className="w-[280px] border-r border-[#dee0e3] flex flex-col bg-[#f5f6f7] shrink-0 relative">
         <div className="px-4 pt-5 pb-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#3370ff] flex items-center justify-center shadow-sm shadow-blue-200">
-                <span className="text-white font-bold text-[13px] tracking-tight">AH</span>
+                <Sparkles size={15} className="text-white" />
               </div>
               <div>
                 <h1 className="text-[15px] font-semibold text-slate-800 leading-tight">AgentHub</h1>
                 <p className="text-[11px] text-slate-400">多 Agent 协作平台</p>
               </div>
             </div>
-            <button onClick={() => setShowChatPicker(true)}
-              className="p-1.5 rounded-lg bg-white border border-[#dee0e3] hover:border-[#3370ff] hover:text-[#3370ff] text-slate-400 transition-all shadow-sm" title="新建单聊">
+            <button
+              onClick={() => setShowCreateMenu(prev => !prev)}
+              className="p-1.5 rounded-lg bg-white border border-[#dee0e3] hover:border-[#3370ff] hover:text-[#3370ff] text-slate-400 transition-all shadow-sm"
+              title="新建"
+            >
               <Plus size={16} />
             </button>
           </div>
+          {showCreateMenu && (
+            <QuickCreateMenu
+              onChat={() => openModal(() => setShowChatPicker(true))}
+              onGroup={() => openModal(() => setShowGroupModal(true))}
+              onContact={() => openModal(() => setShowAddAgentModal(true))}
+            />
+          )}
         </div>
 
-        {/* ── Search ──────────────────────────────────────────────────────── */}
         <div className="px-3 pb-3">
           <div className="relative">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索 Agent 或任务..."
-              className="w-full pl-8 pr-3 py-2 bg-white border border-[#dee0e3] rounded-lg text-[13px] text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-1 focus:ring-blue-100 transition-all" />
+            <input
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="搜索 Agent 或任务..."
+              className="w-full pl-8 pr-3 py-2 bg-white border border-[#dee0e3] rounded-lg text-[13px] text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-1 focus:ring-blue-100 transition-all"
+            />
           </div>
         </div>
 
-        {/* ── AI 联系人 (single chat agents) ──────────────────────────────── */}
         <div className="px-4 py-1.5">
           <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">AI 联系人</span>
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
-          {filteredAgents.map(agent => {
-            const tasks = sessions.filter(s => s.parent_agent_id === agent.id)
+          {agents.map(agent => {
+            const tasks = sortedSessions
+              .filter(session => session.parent_agent_id === agent.id)
+              .filter(session => sessionMatchesSearch(session, agent))
+            if (!agentMatchesSearch(agent, tasks)) return null
             const isExpanded = expandedAgentId === agent.id
-            const hasActive = tasks.some(t => t.id === activeId)
+            const hasActive = tasks.some(task => task.id === activeId)
 
             return (
               <div key={agent.id}>
-                <button onClick={() => onToggleAgent(agent.id)}
+                <button
+                  onClick={() => onToggleAgent(agent.id)}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-xl text-left transition-all group ${
                     hasActive ? 'bg-[#e4edff]' : 'hover:bg-white/60'
-                  }`}>
+                  }`}
+                >
                   <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 shrink-0 ${isExpanded ? '' : '-rotate-90'}`} />
-                  <span className="text-lg shrink-0">{agent.emoji}</span>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    title="查看联系人详情"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setDetailAgentId(agent.id)
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setDetailAgentId(agent.id)
+                      }
+                    }}
+                    className="text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center hover:border-[#3370ff] hover:shadow-sm transition-all"
+                  >
+                    {agent.emoji}
+                  </span>
                   <div className="flex-1 min-w-0">
                     <div className="text-[13px] font-medium text-slate-700 truncate">{agent.name}</div>
                     <div className="flex gap-1 mt-0.5">
-                      {agent.tags.map(tag => (
-                        <span key={tag} className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-200/70 text-slate-500 font-medium">{tag}</span>
+                      {(agent.custom ? [agent.model || 'custom'] : agent.tags).slice(0, 2).map(tag => (
+                        <span key={tag} className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-200/70 text-slate-500 font-medium truncate max-w-[92px]">{tag}</span>
                       ))}
                     </div>
                   </div>
@@ -228,17 +832,19 @@ export default function SessionList({
                 <div className={`overflow-hidden transition-all duration-250 ease-out ${isExpanded ? 'max-h-[600px] opacity-100' : 'max-h-0 opacity-0'}`}>
                   <div className="ml-9 mr-1.5 mt-0.5 mb-1 space-y-0.5 border-l-2 border-[#dee0e3] pl-3">
                     {tasks.map(task => (
-                      <button key={task.id} onClick={() => onSelectSession(task.id)}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-all ${
-                          activeId === task.id ? 'bg-[#e4edff]' : 'hover:bg-white/60'
-                        }`}>
-                        <Hash size={12} className={`shrink-0 ${activeId === task.id ? 'text-[#3370ff]' : 'text-slate-400'}`} />
-                        <span className={`flex-1 text-[13px] truncate ${activeId === task.id ? 'text-[#3370ff] font-medium' : 'text-slate-600'}`}>{task.title}</span>
-                        <StatusDot status={task.task_status} />
-                      </button>
+                      <TaskRow
+                        key={task.id}
+                        task={task}
+                        activeId={activeId}
+                        icon={isActive => <Hash size={12} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
+                        onSelect={onSelectSession}
+                        onArchive={onArchiveSession}
+                        onRestore={onRestoreSession}
+                        onTogglePin={onTogglePinSession}
+                        onDelete={onDeleteSession}
+                      />
                     ))}
-                    <button onClick={() => handleCreateClick(agent.id)}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[13px] text-slate-400 hover:text-[#3370ff] hover:bg-white/60 transition-all">
+                    <button onClick={() => handleCreateClick(agent.id)} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[13px] text-slate-400 hover:text-[#3370ff] hover:bg-white/60 transition-all">
                       <Plus size={12} className="shrink-0" />
                       <span>新建独立任务</span>
                     </button>
@@ -248,38 +854,33 @@ export default function SessionList({
             )
           })}
 
-          {/* ── Divider ────────────────────────────────────────────────────── */}
           <div className="px-3 py-2">
             <div className="border-t border-[#dee0e3]" />
           </div>
 
-          {/* ── 群聊 section ───────────────────────────────────────────────── */}
-          <div className="px-2.5 py-1.5 flex items-center justify-between">
+          <div className="px-2.5 py-1.5 flex items-center">
             <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">群聊</span>
-            <button onClick={() => setShowGroupModal(true)}
-              className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-[#3370ff] transition-colors font-medium">
-              <Plus size={12} />
-              创建群聊
-            </button>
           </div>
 
           {groupSessions.length === 0 ? (
             <p className="px-4 py-3 text-[12px] text-slate-400 text-center">暂无群聊</p>
           ) : (
             groupSessions.map(task => (
-              <button key={task.id} onClick={() => onSelectSession(task.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-all ${
-                  activeId === task.id ? 'bg-[#e4edff]' : 'hover:bg-white/60'
-                }`}>
-                <Users size={14} className={`shrink-0 ${activeId === task.id ? 'text-[#3370ff]' : 'text-slate-400'}`} />
-                <span className={`flex-1 text-[13px] truncate ${activeId === task.id ? 'text-[#3370ff] font-medium' : 'text-slate-600'}`}>{task.title}</span>
-                <StatusDot status={task.task_status} />
-              </button>
+              <TaskRow
+                key={task.id}
+                task={task}
+                activeId={activeId}
+                icon={isActive => <Users size={14} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
+                onSelect={onSelectSession}
+                onArchive={onArchiveSession}
+                onRestore={onRestoreSession}
+                onTogglePin={onTogglePinSession}
+                onDelete={onDeleteSession}
+              />
             ))
           )}
         </div>
 
-        {/* ── Bottom legend ────────────────────────────────────────────────── */}
         <div className="px-4 py-2.5 border-t border-[#dee0e3] bg-white/50">
           <div className="flex items-center gap-2 text-[11px] text-slate-400">
             <StatusDot status="processing" /><span>处理中</span>
@@ -289,46 +890,58 @@ export default function SessionList({
         </div>
       </div>
 
-      {/* ── Create task modal ──────────────────────────────────────────────── */}
       {showCreateModal && (
         <CreateTaskModal
-          agents={targetAgentId ? agents.filter(a => a.id === targetAgentId) : agents}
+          agents={targetAgentId ? agents.filter(agent => agent.id === targetAgentId) : agents}
           onSubmit={(agentId, title) => { onCreateTask(agentId, title); setShowCreateModal(false) }}
           onClose={() => setShowCreateModal(false)}
         />
       )}
 
-      {/* ── Quick chat picker ──────────────────────────────────────────────── */}
       {showChatPicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/15" onClick={() => setShowChatPicker(false)}>
-          <div className="w-[320px] bg-white rounded-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
-            <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-slate-800">新建单聊</h3>
-              <button onClick={() => setShowChatPicker(false)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"><X size={16} /></button>
-            </div>
-            <div className="p-3 space-y-1">
-              {agents.map(agent => (
-                <button key={agent.id} onClick={() => { onStartChat(agent.id); setShowChatPicker(false) }}
-                  className="w-full flex items-center gap-3 px-3 py-3 rounded-xl text-left hover:bg-[#f5f6f7] transition-colors group">
-                  <div className="w-9 h-9 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center text-lg shadow-sm group-hover:shadow-md transition-shadow">{agent.emoji}</div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-medium text-slate-700">{agent.name}</div>
-                    <div className="text-[11px] text-slate-400 truncate">{agent.desc}</div>
-                  </div>
-                  <span className="text-slate-300 group-hover:text-[#3370ff] group-hover:translate-x-0.5 transition-all opacity-0 group-hover:opacity-100">→</span>
-                </button>
-              ))}
-            </div>
+        <ModalShell
+          title="新建单聊"
+          icon={<MessageCircle size={18} className="text-[#3370ff]" />}
+          onClose={() => setShowChatPicker(false)}
+          footer={<button onClick={() => setShowChatPicker(false)} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">关闭</button>}
+        >
+          <div className="space-y-1 max-h-[420px] overflow-y-auto">
+            {agents.map(agent => (
+              <button key={agent.id} onClick={() => { onStartChat(agent.id); setShowChatPicker(false) }} className="w-full flex items-center gap-3 px-3 py-3 rounded-xl text-left hover:bg-[#f5f6f7] transition-colors group">
+                <div className="w-9 h-9 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center text-lg shadow-sm group-hover:shadow-md transition-shadow">{agent.emoji}</div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[13px] font-medium text-slate-700">{agent.name}</div>
+                  <div className="text-[11px] text-slate-400 truncate">{agent.custom ? agent.model : agent.desc}</div>
+                </div>
+                <Bot size={14} className="text-slate-300 group-hover:text-[#3370ff] transition-colors" />
+              </button>
+            ))}
           </div>
-        </div>
+        </ModalShell>
       )}
 
-      {/* ── Create group modal ─────────────────────────────────────────────── */}
       {showGroupModal && (
         <CreateGroupModal
           agents={agents}
           onSubmit={(agentIds, title) => { onCreateGroup(agentIds, title); setShowGroupModal(false) }}
           onClose={() => setShowGroupModal(false)}
+        />
+      )}
+
+      {showAddAgentModal && (
+        <AddAgentModal
+          onSubmit={onAddAgent}
+          onTestConnection={onTestAgentConnection}
+          onClose={() => setShowAddAgentModal(false)}
+        />
+      )}
+
+      {detailAgent && (
+        <AgentDetailModal
+          agent={detailAgent}
+          onTestConnection={onTestSavedAgentConnection}
+          onUpdateAgent={onUpdateAgent}
+          onClose={() => setDetailAgentId(null)}
         />
       )}
     </>

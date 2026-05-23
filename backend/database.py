@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import AsyncIterator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from .models import Base
@@ -29,6 +30,19 @@ AsyncSessionLocal = async_sessionmaker(
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if engine.url.get_backend_name().startswith("sqlite"):
+            existing = await conn.execute(text("PRAGMA table_info(sessions)"))
+            columns = {row[1] for row in existing}
+            if "status" not in columns:
+                await conn.execute(text("ALTER TABLE sessions ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'active'"))
+            if "archived_at" not in columns:
+                await conn.execute(text("ALTER TABLE sessions ADD COLUMN archived_at DATETIME"))
+            if "pinned" not in columns:
+                await conn.execute(text("ALTER TABLE sessions ADD COLUMN pinned BOOLEAN NOT NULL DEFAULT 0"))
+            existing_custom = await conn.execute(text("PRAGMA table_info(custom_agents)"))
+            custom_columns = {row[1] for row in existing_custom}
+            if "tags" not in custom_columns:
+                await conn.execute(text("ALTER TABLE custom_agents ADD COLUMN tags JSON NOT NULL DEFAULT '[]'"))
 
 
 async def close_db() -> None:

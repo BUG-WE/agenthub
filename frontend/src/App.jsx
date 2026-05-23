@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { createSession, fetchAgents, fetchMessages, fetchSessions } from './api'
+import { createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
   BugWe: ['代码生成', 'Bug修复'],
   Claude: ['深度推理', '长文理解'],
   Codex: ['代码审查', 'Diff分析'],
+  'Claude Code': ['Claude Code', 'CLI Agent'],
+  'Codex CLI': ['Codex', 'CLI Agent'],
   Qwen: ['中文对话', '知识问答'],
   Orchestrator: ['任务拆解', '群聊调度'],
 }
@@ -28,10 +30,14 @@ function normalizeAgent(agent) {
     name: agent.name,
     emoji: agent.avatar,
     avatar: agent.avatar,
-    tags: AGENT_TAGS[agent.name] || [agent.provider],
+    tags: agent.tags?.length ? agent.tags : (AGENT_TAGS[agent.name] || [agent.provider]),
     desc: agent.description,
     description: agent.description,
     provider: agent.provider,
+    model: agent.model || '',
+    apiBase: agent.apiBase || '',
+    systemPrompt: agent.systemPrompt || '',
+    custom: Boolean(agent.custom),
     groupChain: agent.groupChain,
   }
 }
@@ -61,7 +67,10 @@ function normalizeSession(session) {
     group_agents: isGroup
       ? agentNames.filter(name => name !== 'Orchestrator').map(agentIdForName)
       : [],
-    task_status: 'idle',
+    status: session.status || 'active',
+    pinned: Boolean(session.pinned),
+    archived_at: session.archived_at || null,
+    task_status: session.status === 'archived' ? 'success' : 'idle',
     messages: [],
   }
 }
@@ -132,7 +141,13 @@ export default function App() {
   const updateSessionStatus = useCallback((sessionId, status) => {
     setSessions(prev =>
       prev.map(session =>
-        session.id === sessionId ? { ...session, task_status: status } : session,
+        session.id === sessionId
+          ? {
+              ...session,
+              task_status: status,
+              ...(status === 'processing' ? { status: 'active', archived_at: null } : {}),
+            }
+          : session,
       ),
     )
   }, [])
@@ -164,7 +179,7 @@ export default function App() {
       setSessions(prev =>
         prev.map(session =>
           session.id === data.session_id
-            ? { ...session, preview: data.content.slice(0, 160) }
+            ? { ...session, preview: data.content.slice(0, 160), status: 'active', archived_at: null }
             : session,
         ),
       )
@@ -233,6 +248,110 @@ export default function App() {
     }
   }
 
+  const handleAddAgent = async (agent) => {
+    try {
+      const created = await createAgent(agent)
+      const normalized = normalizeAgent(created)
+      setAgents(prev => [...prev, normalized])
+      setExpandedAgentId(normalized.id)
+    } catch (err) {
+      console.error('Failed to add agent:', err)
+      throw err
+    }
+  }
+
+  const handleTestAgentConnection = async (agent) => {
+    return testAgentConnection(agent)
+  }
+
+  const handleTestSavedAgentConnection = async (agentName) => {
+    return testSavedAgentConnection(agentName)
+  }
+
+  const handleUpdateAgent = async (agentName, updates) => {
+    const updated = await updateAgent(agentName, updates)
+    const normalized = normalizeAgent(updated)
+    const previous = agents.find(agent => agent.name === agentName)
+    setAgents(prev => prev.map(agent => (agent.name === agentName ? normalized : agent)))
+    if (previous && previous.name !== normalized.name) {
+      setSessions(prev =>
+        prev.map(session => ({
+          ...session,
+          agents: (session.agents || []).map(name => (name === previous.name ? normalized.name : name)),
+          parent_agent_id: session.parent_agent_id === previous.id ? normalized.id : session.parent_agent_id,
+          group_agents: (session.group_agents || []).map(id => (id === previous.id ? normalized.id : id)),
+        })),
+      )
+      setExpandedAgentId(current => (current === previous.id ? normalized.id : current))
+    }
+    return normalized
+  }
+
+  const handleArchiveSession = async (sessionId) => {
+    try {
+      const updated = await updateSession(sessionId, { status: 'archived' })
+      const normalized = normalizeSession(updated)
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId
+            ? { ...session, ...normalized, task_status: 'success' }
+            : session,
+        ),
+      )
+    } catch (err) {
+      console.error('Failed to archive session:', err)
+    }
+  }
+
+  const handleRestoreSession = async (sessionId) => {
+    try {
+      const updated = await updateSession(sessionId, { status: 'active' })
+      const normalized = normalizeSession(updated)
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId
+            ? { ...session, ...normalized, task_status: 'idle' }
+            : session,
+        ),
+      )
+    } catch (err) {
+      console.error('Failed to restore session:', err)
+    }
+  }
+
+  const handleDeleteSession = async (sessionId) => {
+    try {
+      await deleteSession(sessionId)
+      const next = sessions.filter(session => session.id !== sessionId)
+      setSessions(next)
+      if (activeSessionId === sessionId) {
+        const replacement = next[0] || null
+        setActiveSessionId(replacement?.id || null)
+        setExpandedAgentId(replacement?.parent_agent_id || 'bugwe')
+        setMessages([])
+        setDrawerArtifact(null)
+      }
+    } catch (err) {
+      console.error('Failed to delete session:', err)
+    }
+  }
+
+  const handleTogglePinSession = async (sessionId) => {
+    const current = sessions.find(session => session.id === sessionId)
+    if (!current) return
+    try {
+      const updated = await updateSession(sessionId, { pinned: !current.pinned })
+      const normalized = normalizeSession(updated)
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId ? { ...session, ...normalized, task_status: session.task_status } : session,
+        ),
+      )
+    } catch (err) {
+      console.error('Failed to update pinned session:', err)
+    }
+  }
+
   const handleSend = (text) => {
     if (!activeSessionId) return
 
@@ -269,6 +388,14 @@ export default function App() {
         onCreateTask={handleCreateTask}
         onStartChat={handleStartChat}
         onCreateGroup={handleCreateGroup}
+        onAddAgent={handleAddAgent}
+        onTestAgentConnection={handleTestAgentConnection}
+        onTestSavedAgentConnection={handleTestSavedAgentConnection}
+        onUpdateAgent={handleUpdateAgent}
+        onArchiveSession={handleArchiveSession}
+        onRestoreSession={handleRestoreSession}
+        onTogglePinSession={handleTogglePinSession}
+        onDeleteSession={handleDeleteSession}
       />
       <ChatPanel
         session={activeSession}
