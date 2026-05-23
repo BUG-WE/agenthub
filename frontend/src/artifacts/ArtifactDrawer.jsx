@@ -1,84 +1,158 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { X, Monitor, FileCode2 } from 'lucide-react'
 
 export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
   const [tab, setTab] = useState('preview')
   const [code, setCode] = useState(artifact?.code || '')
+  const codeRef = useRef(null)
+
+  useEffect(() => {
+    setCode(artifact?.code || '')
+  }, [artifact])
 
   const handleSave = () => {
     if (onUpdate) onUpdate({ ...artifact, code })
   }
 
   return (
-    <div className="w-[500px] border-l border-gray-200/80 flex flex-col bg-white shadow-2xl animate-slide-in">
-      {/* Header */}
-      <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-semibold text-gray-800">{artifact?.title || '产物预览'}</h3>
-          <p className="text-xs text-gray-400 mt-0.5">{artifact?.type === 'diff' ? 'Diff 对比' : '代码产物'}</p>
+    <div className="w-[520px] border-l border-[#dee0e3] flex flex-col bg-white shadow-2xl shrink-0 animate-slide-in">
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
+      <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between shrink-0">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <FileCode2 size={16} className="text-slate-500 shrink-0" />
+            <h3 className="text-[14px] font-semibold text-slate-800 truncate">
+              {artifact?.title || '产物预览'}
+            </h3>
+          </div>
+          {artifact?.filename && (
+            <p className="text-[11px] text-slate-400 mt-0.5 font-mono truncate">{artifact.filename}</p>
+          )}
         </div>
-        <button onClick={onClose} className="p-2 rounded-xl hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-all">
-          <X size={18} />
+        <button
+          onClick={onClose}
+          className="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors shrink-0"
+        >
+          <X size={16} />
         </button>
       </div>
 
-      {/* Tabs */}
-      <div className="flex border-b border-gray-100 px-5">
-        <button
-          onClick={() => setTab('preview')}
-          className={`flex items-center gap-1.5 px-4 py-3 text-xs font-medium border-b-2 transition-all ${
-            tab === 'preview'
-              ? 'border-blue-500 text-blue-600'
-              : 'border-transparent text-gray-400 hover:text-gray-600'
-          }`}
-        >
-          <Monitor size={14} />
-          💻 实时渲染预览
-        </button>
-        <button
-          onClick={() => setTab('editor')}
-          className={`flex items-center gap-1.5 px-4 py-3 text-xs font-medium border-b-2 transition-all ${
-            tab === 'editor'
-              ? 'border-blue-500 text-blue-600'
-              : 'border-transparent text-gray-400 hover:text-gray-600'
-          }`}
-        >
-          <FileCode2 size={14} />
-          📝 源码编辑器
-        </button>
+      {/* ── Feishu pill tabs ───────────────────────────────────────────────── */}
+      <div className="px-5 pt-3 pb-2 shrink-0">
+        <div className="inline-flex bg-[#f5f6f7] rounded-lg p-0.5">
+          <button
+            onClick={() => setTab('preview')}
+            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-md text-[12px] font-medium transition-all ${
+              tab === 'preview'
+                ? 'bg-white text-slate-800 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <Monitor size={13} />
+            实时渲染预览
+          </button>
+          <button
+            onClick={() => setTab('editor')}
+            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-md text-[12px] font-medium transition-all ${
+              tab === 'editor'
+                ? 'bg-white text-slate-800 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <FileCode2 size={13} />
+            源码编辑器
+          </button>
+        </div>
       </div>
 
-      {/* Content */}
+      {/* ── Content ────────────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-hidden">
         {tab === 'preview' ? (
-          <div className="h-full p-5">
-            <div className="h-full rounded-2xl border border-gray-200 bg-white shadow-inner overflow-hidden">
-              <div className="flex items-center gap-1.5 px-4 py-2.5 bg-gray-50 border-b border-gray-100">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-400"></span>
-                <span className="w-2.5 h-2.5 rounded-full bg-yellow-400"></span>
-                <span className="w-2.5 h-2.5 rounded-full bg-green-400"></span>
-                <span className="ml-3 text-[10px] text-gray-400 font-mono">preview</span>
-              </div>
-              <iframe
-                srcDoc={code}
-                className="w-full h-[calc(100%-36px)] border-0"
-                sandbox="allow-scripts"
-                title="preview"
-              />
+          /* Preview: sandbox with centered login card visual */
+          <div className="h-full flex flex-col p-4 bg-gradient-to-br from-slate-50 to-blue-50">
+            {/* Sandbox chrome */}
+            <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+              <span className="ml-3 text-[10px] text-slate-400 font-mono">preview.agenthub.local</span>
+            </div>
+            {/* Preview content — enterprise login card visual */}
+            <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 flex items-center justify-center overflow-hidden">
+              {artifact?.type === 'diff' ? (
+                /* Diff preview */
+                <div className="w-full h-full overflow-auto p-6 font-mono text-[12px] leading-6">
+                  <div className="space-y-0.5">
+                    {(artifact.code || '').split('\n').map((line, i) => {
+                      let color = 'text-slate-600'
+                      let bg = ''
+                      if (line.startsWith('+')) { color = 'text-emerald-700'; bg = 'bg-emerald-50' }
+                      if (line.startsWith('-')) { color = 'text-red-600'; bg = 'bg-red-50' }
+                      if (line.startsWith('@@')) { color = 'text-blue-600'; bg = 'bg-blue-50' }
+                      return (
+                        <div key={i} className={`${bg} px-3 py-0.5 rounded font-mono`}>
+                          <span className="text-slate-300 w-8 inline-block text-right mr-3 select-none">{i + 1}</span>
+                          <span className={color}>{line || ' '}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* Code preview — simulated login card */
+                <div className="w-[340px] bg-white rounded-2xl shadow-xl shadow-slate-200/60 p-8 space-y-5">
+                  <div className="text-center space-y-2">
+                    <div className="w-10 h-10 rounded-xl bg-[#3370ff] mx-auto flex items-center justify-center">
+                      <span className="text-white font-bold text-sm">AH</span>
+                    </div>
+                    <h4 className="text-[15px] font-semibold text-slate-800">登录 AgentHub</h4>
+                    <p className="text-[12px] text-slate-400">多 Agent 智能协作平台</p>
+                  </div>
+                  <div className="space-y-3">
+                    <div className="w-full h-10 rounded-xl bg-slate-50 border border-[#dee0e3] px-4 flex items-center">
+                      <span className="text-[12px] text-slate-400">请输入邮箱地址</span>
+                    </div>
+                    <div className="w-full h-10 rounded-xl bg-slate-50 border border-[#dee0e3] px-4 flex items-center justify-between">
+                      <span className="text-[12px] text-slate-400">请输入密码</span>
+                      <span className="text-[12px] text-slate-300">👁</span>
+                    </div>
+                  </div>
+                  <div className="w-full h-10 rounded-xl bg-[#3370ff] flex items-center justify-center shadow-lg shadow-blue-200">
+                    <span className="text-white text-[13px] font-medium">登 录</span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         ) : (
-          <div className="h-full flex flex-col">
+          /* Editor: textarea with file path header */
+          <div className="h-full flex flex-col bg-slate-900">
+            {/* Editor header — file path */}
+            <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase">
+                {artifact?.type === 'diff' ? 'DIFF' : 'TSX'}
+              </span>
+              <span className="text-[12px] text-slate-400 font-mono truncate">
+                {artifact?.filename || 'src/components/Unknown.tsx'}
+              </span>
+            </div>
+            {/* Editor body */}
             <textarea
+              ref={codeRef}
               value={code}
               onChange={e => setCode(e.target.value)}
               spellCheck={false}
-              className="flex-1 w-full p-5 font-mono text-sm text-gray-200 bg-gray-900 resize-none outline-none leading-6"
+              className="flex-1 w-full p-5 font-mono text-[13px] text-slate-200 bg-slate-900 resize-none outline-none leading-6"
+              placeholder="// 在此编辑代码..."
             />
-            <div className="px-5 py-3 bg-gray-900 border-t border-gray-700 flex justify-end">
+            {/* Editor footer — save button */}
+            <div className="px-4 py-2.5 bg-slate-800 border-t border-slate-700 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">
+                {code.split('\n').length} 行
+              </span>
               <button
                 onClick={handleSave}
-                className="px-4 py-1.5 rounded-lg bg-blue-500 text-white text-xs font-medium hover:bg-blue-600 transition-colors"
+                className="px-4 py-1.5 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-[12px] font-medium transition-colors shadow-sm"
               >
                 保存修改
               </button>
