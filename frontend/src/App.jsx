@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateSession } from './api'
+import { createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -42,6 +42,73 @@ function normalizeAgent(agent) {
   }
 }
 
+function attachMessageIdToArtifact(artifact, messageId) {
+  if (!artifact) return null
+  if (artifact.type === 'collection' && Array.isArray(artifact.items)) {
+    return {
+      ...artifact,
+      messageId,
+      items: artifact.items.map(item => ({ ...item, messageId })),
+    }
+  }
+  return { ...artifact, messageId }
+}
+
+function attachMessageIdToDeployment(deployment, messageId) {
+  if (!deployment) return null
+  return {
+    ...deployment,
+    artifact: attachMessageIdToArtifact(deployment.artifact, messageId),
+  }
+}
+
+function stripArtifactClientFields(artifact) {
+  if (!artifact) return artifact
+  if (artifact.type === 'collection' && Array.isArray(artifact.items)) {
+    const { messageId, ...rest } = artifact
+    return {
+      ...rest,
+      items: artifact.items.map(stripArtifactClientFields),
+    }
+  }
+  const { messageId, ...rest } = artifact
+  return rest
+}
+
+function sameArtifactItem(a, b) {
+  if (!a || !b) return false
+  if (a.id && b.id) return a.id === b.id
+  return a.type === b.type && a.title === b.title && a.filename === b.filename
+}
+
+function replaceArtifactItem(currentArtifact, updatedItem) {
+  if (!currentArtifact) return stripArtifactClientFields(updatedItem)
+  if (currentArtifact.type === 'collection' && Array.isArray(currentArtifact.items)) {
+    return {
+      ...stripArtifactClientFields(currentArtifact),
+      items: currentArtifact.items.map(item =>
+        sameArtifactItem(item, updatedItem) ? stripArtifactClientFields(updatedItem) : stripArtifactClientFields(item),
+      ),
+    }
+  }
+  return stripArtifactClientFields(updatedItem)
+}
+
+function findArtifactForDeployment(messages, deployment) {
+  const artifactId = deployment?.artifactId
+  for (const message of messages) {
+    const artifact = message.artifact
+    if (!artifact) continue
+    if (artifact.type === 'collection' && Array.isArray(artifact.items)) {
+      const found = artifact.items.find(item => item.id === artifactId || item.type === 'html')
+      if (found) return found
+    }
+    if (artifact.id === artifactId || artifact.type === 'html') return artifact
+  }
+  if (deployment?.artifact) return deployment.artifact
+  return null
+}
+
 function normalizeMessage(message) {
   return {
     id: message.id,
@@ -50,8 +117,8 @@ function normalizeMessage(message) {
     content: message.content,
     isUser: message.is_user,
     taskStatus: message.task_status?.steps || null,
-    artifact: message.artifact || null,
-    deployment: message.deployment || null,
+    artifact: attachMessageIdToArtifact(message.artifact, message.id),
+    deployment: attachMessageIdToDeployment(message.deployment, message.id),
   }
 }
 
@@ -368,13 +435,31 @@ export default function App() {
   const handleOpenArtifact = (artifact) => setDrawerArtifact(artifact)
 
   const handleOpenPreview = (deployment) => {
-    const codeMsg = messages.find(message => message.artifact?.type === 'code')
-    if (codeMsg) {
-      setDrawerArtifact({ ...codeMsg.artifact, title: `预览 - ${deployment.url}` })
+    const artifact = findArtifactForDeployment(messages, deployment)
+    if (artifact) {
+      setDrawerArtifact({ ...artifact, title: deployment.artifactTitle || artifact.title || `预览 - ${deployment.url}` })
     }
   }
 
-  const handleUpdateArtifact = (updated) => setDrawerArtifact(updated)
+  const handleUpdateArtifact = async (updated) => {
+    setDrawerArtifact(updated)
+    if (!updated?.messageId) return
+
+    const current = messages.find(message => message.id === updated.messageId)
+    const nextArtifact = replaceArtifactItem(current?.artifact, updated)
+    try {
+      const saved = await updateMessageArtifact(updated.messageId, nextArtifact)
+      const normalized = normalizeMessage(saved)
+      setMessages(prev => prev.map(message => (message.id === normalized.id ? normalized : message)))
+
+      const refreshedArtifact = normalized.artifact?.type === 'collection'
+        ? normalized.artifact.items.find(item => sameArtifactItem(item, updated))
+        : normalized.artifact
+      if (refreshedArtifact) setDrawerArtifact(refreshedArtifact)
+    } catch (err) {
+      console.error('Failed to update artifact:', err)
+    }
+  }
 
   return (
     <div className="flex h-screen overflow-hidden bg-white">

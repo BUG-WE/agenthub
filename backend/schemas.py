@@ -21,6 +21,12 @@ class SessionUpdateRequest(BaseModel):
     pinned: bool | None = None
 
 
+class MessageArtifactUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    artifact: dict[str, Any]
+
+
 class ChatInboundMessage(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -143,6 +149,6 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "content": message.content,
         "is_user": bool(message.is_user),
         "task_status": message.task_status,
-        "artifact": None if _is_demo_artifact(artifact) else artifact,
-        "deployment": None if _is_demo_deployment(deployment) else deployment,
+        "artifact": artifact,
+        "deployment": deployment,
     }

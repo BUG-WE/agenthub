@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db_session
 from ..models import ChatMessage, ChatSession
-from ..schemas import SessionCreateRequest, SessionUpdateRequest, serialize_message, serialize_session
+from ..schemas import MessageArtifactUpdateRequest, SessionCreateRequest, SessionUpdateRequest, serialize_message, serialize_session
 
 router = APIRouter()
 
@@ -88,6 +88,24 @@ async def update_session(
     await db_session.commit()
     await db_session.refresh(session)
     return serialize_session(session)
+
+
+@router.patch("/messages/{message_id}/artifact")
+async def update_message_artifact(
+    message_id: int,
+    data: MessageArtifactUpdateRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    message = await db_session.get(ChatMessage, message_id)
+    if message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    if message.is_user:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User messages cannot store artifacts")
+
+    message.artifact = data.artifact
+    await db_session.commit()
+    await db_session.refresh(message)
+    return serialize_message(message)
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)

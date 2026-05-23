@@ -1,22 +1,126 @@
-import { useState, useRef, useEffect } from 'react'
-import { X, Monitor, FileCode2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Download, FileCode2, FileText, Monitor, X } from 'lucide-react'
 
-export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
-  const [tab, setTab] = useState('preview')
-  const [code, setCode] = useState(artifact?.code || '')
-  const codeRef = useRef(null)
+function artifactBody(artifact) {
+  return artifact?.code || artifact?.content || ''
+}
 
-  useEffect(() => {
-    setCode(artifact?.code || '')
-  }, [artifact])
+function artifactLabel(type) {
+  if (type === 'diff') return 'DIFF'
+  if (type === 'html') return 'HTML'
+  if (type === 'file') return 'FILE'
+  return 'CODE'
+}
 
-  const handleSave = () => {
-    if (onUpdate) onUpdate({ ...artifact, code })
+function downloadArtifact(artifact, body) {
+  const filename = artifact?.filename || artifact?.title || 'agenthub-artifact.txt'
+  const mimeType = artifact?.mimeType || 'text/plain;charset=utf-8'
+  const blob = artifact?.encoding === 'base64'
+    ? new Blob([Uint8Array.from(atob(body), char => char.charCodeAt(0))], { type: mimeType })
+    : new Blob([body], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+function DiffPreview({ code }) {
+  return (
+    <div className="w-full h-full overflow-auto p-6 font-mono text-[12px] leading-6">
+      <div className="space-y-0.5">
+        {(code || '').split('\n').map((line, i) => {
+          let color = 'text-slate-600'
+          let bg = ''
+          if (line.startsWith('+')) { color = 'text-emerald-700'; bg = 'bg-emerald-50' }
+          if (line.startsWith('-')) { color = 'text-red-600'; bg = 'bg-red-50' }
+          if (line.startsWith('@@')) { color = 'text-blue-600'; bg = 'bg-blue-50' }
+          return (
+            <div key={i} className={`${bg} px-3 py-0.5 rounded font-mono`}>
+              <span className="text-slate-300 w-8 inline-block text-right mr-3 select-none">{i + 1}</span>
+              <span className={color}>{line || ' '}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function PreviewPane({ artifact, code }) {
+  if (artifact?.type === 'html') {
+    return (
+      <iframe
+        title={artifact.title || 'HTML Preview'}
+        sandbox="allow-forms allow-modals allow-popups allow-scripts"
+        srcDoc={code || '<!doctype html><html><body></body></html>'}
+        className="w-full h-full bg-white"
+      />
+    )
+  }
+
+  if (artifact?.type === 'diff') {
+    return <DiffPreview code={code} />
+  }
+
+  if (artifact?.type === 'file') {
+    return (
+      <div className="w-full h-full overflow-auto p-6">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText size={16} className="text-slate-500 shrink-0" />
+            <span className="text-sm font-medium text-slate-700 truncate">{artifact.filename || artifact.title}</span>
+          </div>
+          <button
+            onClick={() => downloadArtifact(artifact, code)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-[12px] font-medium hover:bg-slate-200 transition-colors"
+          >
+            <Download size={13} />
+            下载
+          </button>
+        </div>
+        {artifact.encoding === 'base64' ? (
+          <div className="text-sm text-slate-500 bg-slate-50 border border-[#dee0e3] rounded-lg p-4">
+            这是 Base64 附件，可直接下载查看。
+          </div>
+        ) : (
+          <pre className="text-[12px] text-slate-600 font-mono leading-6 whitespace-pre-wrap bg-slate-50 border border-[#dee0e3] rounded-lg p-4">
+            {code || '附件内容为空'}
+          </pre>
+        )}
+      </div>
+    )
   }
 
   return (
-    <div className="w-[520px] border-l border-[#dee0e3] flex flex-col bg-white shadow-2xl shrink-0 animate-slide-in">
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
+    <pre className="w-full h-full overflow-auto p-6 text-[12px] text-slate-600 font-mono leading-6 whitespace-pre-wrap">
+      {code || '暂无内容'}
+    </pre>
+  )
+}
+
+export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
+  const [tab, setTab] = useState('preview')
+  const [code, setCode] = useState(artifactBody(artifact))
+  const codeRef = useRef(null)
+
+  useEffect(() => {
+    setCode(artifactBody(artifact))
+    setTab('preview')
+  }, [artifact])
+
+  const handleSave = () => {
+    const next = artifact?.type === 'file'
+      ? { ...artifact, content: code, code }
+      : { ...artifact, code }
+    if (onUpdate) onUpdate(next)
+  }
+
+  return (
+    <div className="w-[560px] border-l border-[#dee0e3] flex flex-col bg-white shadow-2xl shrink-0 animate-slide-in">
       <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -37,7 +141,6 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
         </button>
       </div>
 
-      {/* ── Feishu pill tabs ───────────────────────────────────────────────── */}
       <div className="px-5 pt-3 pb-2 shrink-0">
         <div className="inline-flex bg-[#f5f6f7] rounded-lg p-0.5">
           <button
@@ -49,7 +152,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
             }`}
           >
             <Monitor size={13} />
-            实时渲染预览
+            预览
           </button>
           <button
             onClick={() => setTab('editor')}
@@ -60,92 +163,44 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
             }`}
           >
             <FileCode2 size={13} />
-            源码编辑器
+            编辑
           </button>
         </div>
       </div>
 
-      {/* ── Content ────────────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-hidden">
         {tab === 'preview' ? (
-          /* Preview: sandbox with centered login card visual */
-          <div className="h-full flex flex-col p-4 bg-gradient-to-br from-slate-50 to-blue-50">
-            {/* Sandbox chrome */}
+          <div className="h-full flex flex-col p-4 bg-slate-50">
             <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
               <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
               <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              <span className="ml-3 text-[10px] text-slate-400 font-mono">preview.agenthub.local</span>
+              <span className="ml-3 text-[10px] text-slate-400 font-mono">
+                {artifact?.type === 'html' ? 'inline-preview.agenthub' : artifact?.filename || 'agenthub-artifact'}
+              </span>
             </div>
-            {/* Preview content — enterprise login card visual */}
-            <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 flex items-center justify-center overflow-hidden">
-              {artifact?.type === 'diff' ? (
-                /* Diff preview */
-                <div className="w-full h-full overflow-auto p-6 font-mono text-[12px] leading-6">
-                  <div className="space-y-0.5">
-                    {(artifact.code || '').split('\n').map((line, i) => {
-                      let color = 'text-slate-600'
-                      let bg = ''
-                      if (line.startsWith('+')) { color = 'text-emerald-700'; bg = 'bg-emerald-50' }
-                      if (line.startsWith('-')) { color = 'text-red-600'; bg = 'bg-red-50' }
-                      if (line.startsWith('@@')) { color = 'text-blue-600'; bg = 'bg-blue-50' }
-                      return (
-                        <div key={i} className={`${bg} px-3 py-0.5 rounded font-mono`}>
-                          <span className="text-slate-300 w-8 inline-block text-right mr-3 select-none">{i + 1}</span>
-                          <span className={color}>{line || ' '}</span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              ) : (
-                /* Code preview — simulated login card */
-                <div className="w-[340px] bg-white rounded-2xl shadow-xl shadow-slate-200/60 p-8 space-y-5">
-                  <div className="text-center space-y-2">
-                    <div className="w-10 h-10 rounded-xl bg-[#3370ff] mx-auto flex items-center justify-center">
-                      <span className="text-white font-bold text-sm">AH</span>
-                    </div>
-                    <h4 className="text-[15px] font-semibold text-slate-800">登录 AgentHub</h4>
-                    <p className="text-[12px] text-slate-400">多 Agent 智能协作平台</p>
-                  </div>
-                  <div className="space-y-3">
-                    <div className="w-full h-10 rounded-xl bg-slate-50 border border-[#dee0e3] px-4 flex items-center">
-                      <span className="text-[12px] text-slate-400">请输入邮箱地址</span>
-                    </div>
-                    <div className="w-full h-10 rounded-xl bg-slate-50 border border-[#dee0e3] px-4 flex items-center justify-between">
-                      <span className="text-[12px] text-slate-400">请输入密码</span>
-                      <span className="text-[12px] text-slate-300">👁</span>
-                    </div>
-                  </div>
-                  <div className="w-full h-10 rounded-xl bg-[#3370ff] flex items-center justify-center shadow-lg shadow-blue-200">
-                    <span className="text-white text-[13px] font-medium">登 录</span>
-                  </div>
-                </div>
-              )}
+            <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 overflow-hidden">
+              <PreviewPane artifact={artifact} code={code} />
             </div>
           </div>
         ) : (
-          /* Editor: textarea with file path header */
           <div className="h-full flex flex-col bg-slate-900">
-            {/* Editor header — file path */}
             <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase">
-                {artifact?.type === 'diff' ? 'DIFF' : 'TSX'}
+                {artifactLabel(artifact?.type)}
               </span>
               <span className="text-[12px] text-slate-400 font-mono truncate">
-                {artifact?.filename || 'src/components/Unknown.tsx'}
+                {artifact?.filename || artifact?.title || 'artifact.txt'}
               </span>
             </div>
-            {/* Editor body */}
             <textarea
               ref={codeRef}
               value={code}
               onChange={e => setCode(e.target.value)}
               spellCheck={false}
               className="flex-1 w-full p-5 font-mono text-[13px] text-slate-200 bg-slate-900 resize-none outline-none leading-6"
-              placeholder="// 在此编辑代码..."
+              placeholder="在此编辑产物内容..."
             />
-            {/* Editor footer — save button */}
             <div className="px-4 py-2.5 bg-slate-800 border-t border-slate-700 flex items-center justify-between">
               <span className="text-[11px] text-slate-500">
                 {code.split('\n').length} 行

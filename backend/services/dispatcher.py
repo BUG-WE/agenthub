@@ -11,6 +11,7 @@ from ..adapters.openai_adapter import call_llm_stream
 from ..agents.registry import agent_meta_from_custom, get_agent, list_group_agents
 from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
+from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, parse_agent_output
 
 
 class BroadcastManager(Protocol):
@@ -87,7 +88,14 @@ class AgentDispatcher:
             user_content=user_content,
             db_session=db_session,
         )
-        prompt_history = [*prompt_history, {"role": "assistant", "content": orchestrator.content, "sender": "Orchestrator"}]
+        prompt_history = [
+            *prompt_history,
+            {
+                "role": "assistant",
+                "content": content_with_artifact_context(orchestrator.content, orchestrator.artifact, orchestrator.deployment),
+                "sender": "Orchestrator",
+            },
+        ]
 
         # Chain through all group-enabled agents from the registry
         for agent_meta in list_group_agents():
@@ -98,7 +106,14 @@ class AgentDispatcher:
                 user_content=user_content,
                 db_session=db_session,
             )
-            prompt_history = [*prompt_history, {"role": "assistant", "content": reply.content, "sender": agent_meta.name}]
+            prompt_history = [
+                *prompt_history,
+                {
+                    "role": "assistant",
+                    "content": content_with_artifact_context(reply.content, reply.artifact, reply.deployment),
+                    "sender": agent_meta.name,
+                },
+            ]
 
     async def _stream_agent_reply(
         self,
@@ -132,7 +147,10 @@ class AgentDispatcher:
             await db_session.flush()
             await self._broadcast(db_session, session.id, serialize_message(message))
 
-        message.content = state.content
+        parsed = parse_agent_output(state.content)
+        message.content = parsed.content
+        message.artifact = parsed.artifact
+        message.deployment = parsed.deployment
 
         await self._touch_session(session, message.content)
         await db_session.flush()
@@ -168,18 +186,24 @@ class AgentDispatcher:
         return [
             {
                 "role": "user" if message.is_user else "assistant",
-                "content": message.content,
+                "content": content_with_artifact_context(message.content, message.artifact, message.deployment),
                 "sender": message.sender,
             }
             for message in result.scalars().all()
         ]
 
     def _build_prompt_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+        history = self._with_system_context(history)
         normalized = user_content.strip()
         for message in reversed(history):
             if message.get("role") == "user" and str(message.get("content", "")).strip() == normalized:
                 return history
         return [*history, {"role": "user", "content": normalized, "sender": "User"}]
+
+    def _with_system_context(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if any(message.get("sender") == "AgentHub" and message.get("role") == "system" for message in history):
+            return history
+        return [{"role": "system", "content": ARTIFACT_SYSTEM_PROMPT, "sender": "AgentHub"}, *history]
 
     async def _touch_session(self, session: ChatSession, preview: str) -> None:
         session.preview = preview[:160]

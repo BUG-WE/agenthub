@@ -41,6 +41,16 @@ export async function deleteSession(sessionId) {
   if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`)
 }
 
+export async function updateMessageArtifact(messageId, artifact) {
+  const res = await fetch(`${API_BASE}/messages/${messageId}/artifact`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ artifact }),
+  })
+  if (!res.ok) throw new Error(`Failed to update message artifact: ${res.status}`)
+  return res.json()
+}
+
 export async function fetchAgents() {
   const res = await fetch(`${API_BASE}/agents`)
   if (!res.ok) throw new Error(`Failed to fetch agents: ${res.status}`)

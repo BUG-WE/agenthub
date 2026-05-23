@@ -1,0 +1,396 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+
+ARTIFACT_SYSTEM_PROMPT = """AgentHub supports persistent chat context and inline artifacts.
+When you create or revise code, diffs, HTML previews, or files, include the artifact in a fenced block:
+
+```agenthub-artifact
+{"type":"html","title":"Preview","filename":"index.html","language":"html","code":"<!doctype html>..."}
+```
+
+Allowed artifact types are code, diff, html, and file. For multiple artifacts, return
+{"artifacts":[...]}. Keep a short human-readable summary outside the artifact block. When the
+history contains AgentHub artifact context, treat it as the current working version for follow-up edits."""
+
+
+@dataclass(slots=True)
+class ParsedAgentOutput:
+    content: str
+    artifact: dict[str, Any] | None
+    deployment: dict[str, Any] | None
+
+
+_FENCE_RE = re.compile(r"```(?P<header>[^\n`]*)\n(?P<body>.*?)```", re.DOTALL)
+
+
+def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
+    """Split an agent response into visible text and inline artifact payloads."""
+    content = raw_content or ""
+    items: list[dict[str, Any]] = []
+    deployments: list[dict[str, Any]] = []
+    consumed: list[tuple[int, int]] = []
+
+    for match in _FENCE_RE.finditer(content):
+        header = match.group("header").strip()
+        body = match.group("body").strip("\n")
+        parsed_items, parsed_deployments = _artifacts_from_fence(header, body)
+        if parsed_items or parsed_deployments:
+            for item in parsed_items:
+                item.setdefault("id", f"artifact-{len(items) + 1}")
+                items.append(item)
+            deployments.extend(parsed_deployments)
+            consumed.append(match.span())
+
+    if not any(item.get("type") == "diff" for item in items):
+        raw_diff = _extract_raw_diff(content)
+        if raw_diff is not None:
+            diff_text, span = raw_diff
+            items.append(
+                {
+                    "id": f"artifact-{len(items) + 1}",
+                    "type": "diff",
+                    "title": _title_from_diff(diff_text),
+                    "filename": _filename_from_diff(diff_text),
+                    "language": "diff",
+                    "code": diff_text,
+                }
+            )
+            consumed.append(span)
+
+    cleaned = _remove_spans(content, consumed).strip()
+    artifact = _bundle_artifacts(items)
+    deployment = _select_deployment(deployments, items)
+    if artifact and not cleaned:
+        cleaned = "已生成可预览产物。"
+
+    return ParsedAgentOutput(content=cleaned, artifact=artifact, deployment=deployment)
+
+
+def artifact_context_for_prompt(artifact: dict[str, Any] | None, deployment: dict[str, Any] | None = None) -> str:
+    if not artifact and not deployment:
+        return ""
+
+    payload: dict[str, Any] = {}
+    if artifact:
+        payload["artifacts"] = [_artifact_prompt_payload(item) for item in _iter_artifact_items(artifact)]
+    if deployment:
+        payload["deployment"] = {
+            key: value
+            for key, value in deployment.items()
+            if key in {"url", "status", "artifactId", "artifactTitle"} and value is not None
+        }
+
+    return "[AgentHub artifact context]\n" + json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def content_with_artifact_context(content: str, artifact: dict[str, Any] | None, deployment: dict[str, Any] | None = None) -> str:
+    artifact_context = artifact_context_for_prompt(artifact, deployment)
+    if not artifact_context:
+        return content
+    visible_content = (content or "").strip()
+    return f"{visible_content}\n\n{artifact_context}".strip()
+
+
+def _artifacts_from_fence(header: str, body: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    language = _language_from_header(header)
+    if language in {"agenthub-artifact", "agenthub"}:
+        payload = _load_json_payload(body)
+        if payload is None:
+            return [], []
+        return _artifacts_from_payload(payload)
+
+    if language in {"diff", "patch"}:
+        return [
+            {
+                "type": "diff",
+                "title": _header_value(header, "title") or _title_from_diff(body),
+                "filename": _header_value(header, "filename") or _header_value(header, "file") or _filename_from_diff(body),
+                "language": "diff",
+                "code": body,
+            }
+        ], []
+
+    if language in {"html", "htm"}:
+        title = _header_value(header, "title") or _header_value(header, "filename") or "HTML Preview"
+        filename = _header_value(header, "filename") or _header_value(header, "file") or "index.html"
+        return [
+            {
+                "type": "html",
+                "title": title,
+                "filename": filename,
+                "language": "html",
+                "code": body,
+            }
+        ], []
+
+    if language and language not in {"text", "txt", "plain"}:
+        filename = _header_value(header, "filename") or _header_value(header, "file")
+        title = _header_value(header, "title") or filename or f"{language} snippet"
+        return [
+            {
+                "type": "code",
+                "title": title,
+                "filename": filename or "",
+                "language": language,
+                "code": body,
+            }
+        ], []
+
+    return [], []
+
+
+def _artifacts_from_payload(payload: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    artifacts: list[dict[str, Any]] = []
+    deployments: list[dict[str, Any]] = []
+
+    if isinstance(payload, list):
+        candidates = payload
+    elif isinstance(payload, dict):
+        candidates = payload.get("artifacts") or payload.get("items") or [payload]
+        deployment = _normalize_deployment(payload.get("deployment"))
+        if deployment:
+            deployments.append(deployment)
+    else:
+        return [], []
+
+    if isinstance(candidates, dict):
+        candidates = [candidates]
+
+    for candidate in candidates:
+        artifact = _normalize_artifact(candidate)
+        if artifact:
+            artifacts.append(artifact)
+        if isinstance(candidate, dict):
+            deployment = _normalize_deployment(candidate.get("deployment"))
+            if deployment:
+                deployments.append(deployment)
+
+    return artifacts, deployments
+
+
+def _normalize_artifact(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+
+    artifact_type = str(value.get("type") or value.get("kind") or "").strip().lower()
+    if artifact_type in {"artifact", "snippet"}:
+        artifact_type = "code"
+    if artifact_type in {"preview", "web", "webpage", "website"}:
+        artifact_type = "html"
+    if artifact_type in {"attachment", "download"}:
+        artifact_type = "file"
+
+    code = _first_text(value, "code", "content", "text", "diff", "html", "data")
+    filename = str(value.get("filename") or value.get("file") or value.get("path") or "").strip()
+    language = str(value.get("language") or value.get("lang") or "").strip().lower()
+
+    if not artifact_type:
+        if filename and not language:
+            artifact_type = "file"
+        elif language in {"html", "htm"} or "html" in value:
+            artifact_type = "html"
+        elif language in {"diff", "patch"} or "diff" in value:
+            artifact_type = "diff"
+        elif code:
+            artifact_type = "code"
+
+    if artifact_type not in {"code", "diff", "html", "file"}:
+        return None
+
+    if not code and artifact_type != "file":
+        return None
+
+    title = str(value.get("title") or filename or _default_title(artifact_type)).strip()
+    artifact: dict[str, Any] = {
+        "type": artifact_type,
+        "title": title,
+        "filename": filename,
+        "language": language or _default_language(artifact_type, filename),
+    }
+
+    if value.get("id"):
+        artifact["id"] = str(value["id"])
+    if value.get("mimeType") or value.get("mime_type"):
+        artifact["mimeType"] = str(value.get("mimeType") or value.get("mime_type"))
+    if value.get("encoding"):
+        artifact["encoding"] = str(value["encoding"])
+
+    if artifact_type == "file":
+        artifact["content"] = code
+        artifact["code"] = code
+    else:
+        artifact["code"] = code
+
+    return artifact
+
+
+def _normalize_deployment(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    deployment = {
+        key: value.get(key)
+        for key in ("url", "status", "artifactId", "artifactTitle")
+        if value.get(key) is not None
+    }
+    artifact = _normalize_artifact(value.get("artifact"))
+    if artifact:
+        deployment["artifact"] = artifact
+    return deployment or None
+
+
+def _select_deployment(deployments: list[dict[str, Any]], artifacts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if deployments:
+        deployment = deployments[0]
+        if "url" not in deployment and deployment.get("artifactId"):
+            deployment["url"] = f"inline-preview://{deployment['artifactId']}"
+        return deployment
+
+    html_artifact = next((item for item in artifacts if item.get("type") == "html"), None)
+    if not html_artifact:
+        return None
+    return {
+        "url": f"inline-preview://{html_artifact.get('id', 'artifact')}",
+        "status": "ready",
+        "artifactId": html_artifact.get("id"),
+        "artifactTitle": html_artifact.get("title"),
+        "artifact": html_artifact,
+    }
+
+
+def _bundle_artifacts(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not items:
+        return None
+    if len(items) == 1:
+        return items[0]
+    return {
+        "type": "collection",
+        "title": f"{len(items)} artifacts",
+        "items": items,
+    }
+
+
+def _iter_artifact_items(artifact: dict[str, Any]) -> list[dict[str, Any]]:
+    if artifact.get("type") == "collection" and isinstance(artifact.get("items"), list):
+        return [item for item in artifact["items"] if isinstance(item, dict)]
+    return [artifact]
+
+
+def _artifact_prompt_payload(artifact: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        key: artifact.get(key)
+        for key in ("id", "type", "title", "filename", "language", "mimeType", "encoding")
+        if artifact.get(key)
+    }
+    body = artifact.get("code") if artifact.get("code") is not None else artifact.get("content")
+    if body:
+        payload["content"] = body
+    return payload
+
+
+def _load_json_payload(body: str) -> Any | None:
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError:
+        return None
+
+
+def _language_from_header(header: str) -> str:
+    return header.strip().split(maxsplit=1)[0].lower() if header.strip() else ""
+
+
+def _header_value(header: str, key: str) -> str:
+    match = re.search(rf"(?:^|\s){re.escape(key)}=(?P<quote>['\"]?)(?P<value>.*?)(?P=quote)(?:\s|$)", header)
+    if not match:
+        return ""
+    return match.group("value").strip()
+
+
+def _first_text(value: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        candidate = value.get(key)
+        if candidate is None:
+            continue
+        if isinstance(candidate, str):
+            return candidate
+        return json.dumps(candidate, ensure_ascii=False)
+    return ""
+
+
+def _default_title(artifact_type: str) -> str:
+    return {
+        "code": "Code Artifact",
+        "diff": "Code Diff",
+        "html": "HTML Preview",
+        "file": "File Attachment",
+    }.get(artifact_type, "Artifact")
+
+
+def _default_language(artifact_type: str, filename: str) -> str:
+    if artifact_type == "diff":
+        return "diff"
+    if artifact_type == "html":
+        return "html"
+    if filename and "." in filename:
+        return filename.rsplit(".", 1)[-1].lower()
+    return ""
+
+
+def _extract_raw_diff(content: str) -> tuple[str, tuple[int, int]] | None:
+    lines = content.splitlines(keepends=True)
+    offsets: list[int] = []
+    cursor = 0
+    for line in lines:
+        offsets.append(cursor)
+        cursor += len(line)
+
+    start_index = None
+    for index, line in enumerate(lines):
+        if line.startswith("diff --git ") or line.startswith("--- "):
+            start_index = index
+            break
+    if start_index is None:
+        return None
+
+    diff_text = "".join(lines[start_index:]).strip()
+    if "+++" not in diff_text or "@@" not in diff_text:
+        return None
+    return diff_text, (offsets[start_index], len(content))
+
+
+def _title_from_diff(diff_text: str) -> str:
+    filename = _filename_from_diff(diff_text)
+    return f"{filename}.diff" if filename and not filename.endswith(".diff") else (filename or "Code Diff")
+
+
+def _filename_from_diff(diff_text: str) -> str:
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            candidate = line[4:].strip()
+            if candidate.startswith("b/"):
+                candidate = candidate[2:]
+            return candidate
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 4:
+                candidate = parts[3]
+                return candidate[2:] if candidate.startswith("b/") else candidate
+    return ""
+
+
+def _remove_spans(content: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return content
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        pieces.append(content[cursor:start])
+        cursor = max(cursor, end)
+    pieces.append(content[cursor:])
+    cleaned = "".join(pieces)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned

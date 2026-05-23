@@ -108,6 +108,8 @@ def _build_openai_messages(history: list[dict[str, Any]], agent: Any) -> list[di
 def _build_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[str, str]]:
     normalized: list[dict[str, str]] = []
     for msg in history:
+        if msg.get("role") == "system":
+            continue
         role = "assistant" if msg.get("role") == "assistant" else "user"
         content = str(msg.get("content", "")).strip()
         if not content:
@@ -123,6 +125,17 @@ def _build_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[str, s
     return normalized
 
 
+def _anthropic_system_prompt(history: list[dict[str, Any]], agent: Any) -> str:
+    parts = [_system_prompt_for(agent)]
+    for msg in history:
+        if msg.get("role") != "system":
+            continue
+        content = str(msg.get("content", "")).strip()
+        if content:
+            parts.append(content)
+    return "\n\n".join(parts)
+
+
 def _openai_base_url(api_base: str) -> str:
     clean = api_base.strip().rstrip("/")
     return clean if clean.endswith("/v1") else f"{clean}/v1"
@@ -130,7 +143,7 @@ def _openai_base_url(api_base: str) -> str:
 
 def _history_to_prompt(messages: list[Any], agent: Any) -> str:
     lines = [f"系统角色：{_system_prompt_for(agent)}", ""]
-    for message in messages[-20:]:
+    for message in messages:
         role = str(_attr(message, "role", "user"))
         content = str(_attr(message, "content", "")).strip()
         if not content:
@@ -288,7 +301,7 @@ class AnthropicMessagesAdapter(AgentAdapter):
             "model": _agent_model(agent, ANTHROPIC_MODEL),
             "max_tokens": 2048 if stream else 4,
             "temperature": 0.7 if stream else 0,
-            "system": _system_prompt_for(agent),
+            "system": _anthropic_system_prompt(messages, agent),
             "messages": _build_anthropic_messages(messages),
             "stream": stream,
         }
