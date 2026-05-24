@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateSession } from './api'
+import { createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -11,6 +11,7 @@ const AGENT_TAGS = {
   Codex: ['代码审查', 'Diff分析'],
   'Claude Code': ['Claude Code', 'CLI Agent'],
   'Codex CLI': ['Codex', 'CLI Agent'],
+  'Gemini CLI': ['Gemini', 'CLI Agent'],
   Qwen: ['中文对话', '知识问答'],
   Orchestrator: ['任务拆解', '群聊调度'],
 }
@@ -149,6 +150,7 @@ export default function App() {
   const [messages, setMessages] = useState([])
   const [drawerArtifact, setDrawerArtifact] = useState(null)
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
+  const [runtimeAgentConfig, setRuntimeAgentConfig] = useState({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
 
   const contactAgents = useMemo(
     () => agents.filter(agent => agent.name !== 'Orchestrator'),
@@ -160,7 +162,11 @@ export default function App() {
 
     async function loadInitialData() {
       try {
-        const [agentData, sessionData] = await Promise.all([fetchAgents(), fetchSessions()])
+        const [agentData, sessionData, runtimeConfig] = await Promise.all([
+          fetchAgents(),
+          fetchSessions(),
+          fetchRuntimeAgentConfig().catch(() => ({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })),
+        ])
         if (cancelled) return
 
         const normalizedAgents = agentData.map(normalizeAgent)
@@ -168,6 +174,7 @@ export default function App() {
 
         setAgents(normalizedAgents)
         setSessions(normalizedSessions)
+        setRuntimeAgentConfig(runtimeConfig || { claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
 
         if (normalizedSessions.length > 0) {
           const first = normalizedSessions[0]
@@ -354,6 +361,12 @@ export default function App() {
     return normalized
   }
 
+  const handleUpdateRuntimeAgentConfig = async (updates) => {
+    const next = await updateRuntimeAgentConfig(updates)
+    setRuntimeAgentConfig(next)
+    return next
+  }
+
   const handleArchiveSession = async (sessionId) => {
     try {
       const updated = await updateSession(sessionId, { status: 'archived' })
@@ -463,20 +476,22 @@ export default function App() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-white">
-      <SessionList
-        agents={contactAgents}
-        sessions={sessions}
-        activeId={activeSessionId}
-        expandedAgentId={expandedAgentId}
+        <SessionList
+          agents={contactAgents}
+          sessions={sessions}
+          activeId={activeSessionId}
+          expandedAgentId={expandedAgentId}
         onToggleAgent={handleToggleAgent}
         onSelectSession={handleSelectSession}
         onCreateTask={handleCreateTask}
         onStartChat={handleStartChat}
         onCreateGroup={handleCreateGroup}
-        onAddAgent={handleAddAgent}
-        onTestAgentConnection={handleTestAgentConnection}
-        onTestSavedAgentConnection={handleTestSavedAgentConnection}
-        onUpdateAgent={handleUpdateAgent}
+          onAddAgent={handleAddAgent}
+          runtimeAgentConfig={runtimeAgentConfig}
+          onUpdateRuntimeAgentConfig={handleUpdateRuntimeAgentConfig}
+          onTestAgentConnection={handleTestAgentConnection}
+          onTestSavedAgentConnection={handleTestSavedAgentConnection}
+          onUpdateAgent={handleUpdateAgent}
         onArchiveSession={handleArchiveSession}
         onRestoreSession={handleRestoreSession}
         onTogglePinSession={handleTogglePinSession}

@@ -43,6 +43,14 @@ async def init_db() -> None:
             custom_columns = {row[1] for row in existing_custom}
             if "tags" not in custom_columns:
                 await conn.execute(text("ALTER TABLE custom_agents ADD COLUMN tags JSON NOT NULL DEFAULT '[]'"))
+            existing_settings = await conn.execute(text("PRAGMA table_info(app_settings)"))
+            settings_columns = {row[1] for row in existing_settings}
+            if settings_columns and "updated_at" not in settings_columns:
+                await conn.execute(text("ALTER TABLE app_settings ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"))
+            existing_settings = await conn.execute(text("PRAGMA table_info(app_settings)"))
+            settings_columns = {row[1] for row in existing_settings}
+            if settings_columns and "updated_at" not in settings_columns:
+                await conn.execute(text("ALTER TABLE app_settings ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"))
 
 
 async def close_db() -> None:

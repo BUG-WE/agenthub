@@ -11,13 +11,16 @@ from fastapi.middleware.cors import CORSMiddleware
 # Load .env from backend directory
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
-from .database import close_db, init_db  # noqa: E402
+from .database import AsyncSessionLocal, close_db, init_db  # noqa: E402
 from .routers import agents, chat, sessions  # noqa: E402
+from .services.settings import load_runtime_cli_commands  # noqa: E402
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    async with AsyncSessionLocal() as db_session:
+        await load_runtime_cli_commands(db_session)
     yield
     await close_db()
 

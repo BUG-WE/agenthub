@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { fetchCliInfo } from '../api'
 import {
   Archive,
   Bot,
@@ -179,6 +180,7 @@ const CUSTOM_PROVIDER_OPTIONS = [
   { value: 'anthropic', label: 'Anthropic Claude' },
   { value: 'claude_code', label: 'Claude Code CLI' },
   { value: 'codex_cli', label: 'Codex CLI' },
+  { value: 'gemini_cli', label: 'Gemini CLI' },
 ]
 
 function CreateTaskModal({ agents, onSubmit, onClose }) {
@@ -309,7 +311,7 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
     setForm(prev => ({ ...prev, [key]: value }))
     setTestResult(null)
   }
-  const isCliProvider = form.provider === 'claude_code' || form.provider === 'codex_cli'
+  const isCliProvider = form.provider === 'claude_code' || form.provider === 'codex_cli' || form.provider === 'gemini_cli'
   const isValid = form.name.trim() && (isCliProvider || (form.model.trim() && form.apiBase.trim() && form.apiKey.trim()))
   const canTest = isCliProvider || (form.model.trim() && form.apiBase.trim() && form.apiKey.trim())
 
@@ -385,6 +387,19 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
         <TextField label="联系人名称" value={form.name} onChange={value => setField('name', value)} placeholder="例如：产品顾问" autoFocus />
       </div>
       <SelectField label="平台类型" value={form.provider} onChange={value => setField('provider', value)} options={CUSTOM_PROVIDER_OPTIONS} />
+      {isCliProvider && (
+        <div className="rounded-xl border border-blue-100 bg-blue-50/50 px-3 py-2.5 text-[12px] text-slate-600 space-y-1">
+          <div className="font-medium text-slate-700">
+            {form.provider === 'claude_code' ? '🐚 Claude Code CLI' : form.provider === 'codex_cli' ? '🐚 Codex CLI' : '🔮 Gemini CLI'}
+          </div>
+          <div>
+            CLI Agent 通过命令行工具运行，无需配置 API 密钥。AgentHub 启动时会自动探测系统中已安装的 CLI 工具。
+          </div>
+          <div className="text-[11px] text-slate-500">
+            保存后可在联系人详情中查看 CLI 检测状态。如果自动探测失败，可手动填写命令路径。
+          </div>
+        </div>
+      )}
       <TextField label={isCliProvider ? '底层模型名称（可选）' : '底层模型名称'} value={form.model} onChange={value => setField('model', value)} placeholder="例如：gpt-4o、qwen-plus、claude-sonnet-4-5" />
       {!isCliProvider && (
         <>
@@ -428,6 +443,7 @@ function AgentDetailModal({ agent, onTestConnection, onUpdateAgent, onClose }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [testResult, setTestResult] = useState(null)
+  const [cliInfo, setCliInfo] = useState(null)
   const [form, setForm] = useState({
     name: agent.name,
     avatar: agent.emoji || agent.avatar || '🤖',
@@ -437,7 +453,18 @@ function AgentDetailModal({ agent, onTestConnection, onUpdateAgent, onClose }) {
     model: agent.model || '',
     apiBase: agent.apiBase || '',
     systemPrompt: agent.systemPrompt || '',
+    commandPath: agent.commandPath || '',
   })
+
+  const isCliProvider = agent.provider === 'claude_code' || agent.provider === 'codex_cli' || agent.provider === 'gemini_cli'
+
+  useEffect(() => {
+    if (isCliProvider) {
+      fetchCliInfo(agent.provider)
+        .then(setCliInfo)
+        .catch(() => setCliInfo(null))
+    }
+  }, [agent.provider, isCliProvider])
 
   const setField = (key, value) => {
     setForm(prev => ({ ...prev, [key]: value }))
@@ -477,6 +504,7 @@ function AgentDetailModal({ agent, onTestConnection, onUpdateAgent, onClose }) {
         model: form.model.trim(),
         apiBase: form.apiBase.trim(),
         systemPrompt: form.systemPrompt.trim(),
+        commandPath: form.commandPath.trim(),
       })
       setEditing(false)
       onClose()
@@ -596,6 +624,43 @@ function AgentDetailModal({ agent, onTestConnection, onUpdateAgent, onClose }) {
         </div>
       </div>
 
+      {(agent.provider === 'claude_code' || agent.provider === 'codex_cli' || form.provider === 'claude_code' || form.provider === 'codex_cli') && (
+        <>
+          {cliInfo && (
+            <div className={`rounded-xl border px-3 py-2.5 text-[12px] space-y-1.5 ${
+              cliInfo.available
+                ? 'bg-emerald-50 border-emerald-100 text-emerald-700'
+                : 'bg-amber-50 border-amber-100 text-amber-700'
+            }`}>
+              <div className="font-medium">
+                {cliInfo.available ? '✅ CLI 已检测到' : '⚠️ CLI 未检测到'}
+              </div>
+              <div>
+                解析命令：<code className="font-mono bg-white/50 px-1 rounded">{cliInfo.resolvedCommand || '无'}</code>
+              </div>
+              <div>
+                来源：{cliInfo.source === 'agent' ? 'Agent 配置' : cliInfo.source === 'runtime' ? '运行时配置' : cliInfo.source === 'env' ? '环境变量' : cliInfo.source === 'auto' ? '自动探测' : '未配置'}
+              </div>
+              {!cliInfo.available && (
+                <div className="text-[11px]">
+                  {cliInfo.helpText}
+                  <br />
+                  请在下方的命令路径中填写完整的 CLI 可执行文件路径，或在 {cliInfo.envName} 环境变量中配置。
+                </div>
+              )}
+            </div>
+          )}
+          <TextField
+            label="命令路径（手动指定）"
+            value={form.commandPath}
+            onChange={value => setField('commandPath', value)}
+            placeholder={form.provider === 'claude_code'
+              ? '例: claude 或 C:\\Users\\you\\AppData\\Roaming\\npm\\claude.CMD'
+              : '例: codex 或 C:\\Users\\you\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe'}
+          />
+        </>
+      )}
+
       {editing ? (
         <>
           <TextField label="描述" value={form.description} onChange={value => setField('description', value)} placeholder="显示在联系人列表里的说明" />
@@ -628,6 +693,72 @@ function AgentDetailModal({ agent, onTestConnection, onUpdateAgent, onClose }) {
       )}
       {error && <div className="text-[12px] text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>}
     </ModalShell>
+  )
+}
+
+function CliSetupHint({ provider, runtimeConfig, onUpdateRuntimeAgentConfig }) {
+  const isClaude = provider === 'claude_code'
+  const isGemini = provider === 'gemini_cli'
+  const commandKey = isGemini ? 'geminiCommand' : isClaude ? 'claudeCodeCommand' : 'codexCommand'
+  const label = isGemini ? 'Gemini CLI' : isClaude ? 'Claude Code CLI' : 'Codex CLI'
+  const envName = isGemini ? 'GEMINI_COMMAND' : isClaude ? 'CLAUDE_CODE_COMMAND' : 'CODEX_COMMAND'
+  const current = runtimeConfig?.[commandKey] || ''
+  const fallback = isGemini ? 'gemini' : isClaude ? 'claude' : 'codex'
+  const samplePath = isGemini
+    ? 'gemini 或 %APPDATA%\\npm\\gemini.CMD'
+    : isClaude
+      ? 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.CMD'
+      : 'C:\\Users\\you\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe'
+
+  const [commandPath, setCommandPath] = useState(current)
+  const [status, setStatus] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    setCommandPath(current)
+  }, [current])
+
+  const handleSave = async () => {
+    setSaving(true)
+    setStatus('')
+    try {
+      const next = await onUpdateRuntimeAgentConfig({
+        [commandKey]: commandPath.trim(),
+      })
+      setStatus(next?.[commandKey] ? '已保存，后端会优先使用这个命令路径。' : '已清空，后端将回退到自动探测。')
+    } catch (err) {
+      setStatus(err.message || '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-3 space-y-2">
+      <div className="text-[12px] font-medium text-slate-700">{label}</div>
+      <div className="text-[11px] text-slate-500">
+        如果系统自动探测失败，就把完整命令路径填在这里。支持直接填 `{fallback}` 或完整 exe / cmd 路径。
+      </div>
+      <TextField
+        label="命令路径"
+        value={commandPath}
+        onChange={setCommandPath}
+        placeholder={`例如: ${samplePath}`}
+      />
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[11px] text-slate-400 break-all">
+          当前值：{current || '未配置'} {current ? ` · 来源：${envName}` : ''}
+        </div>
+        <button
+          onClick={handleSave}
+          disabled={saving}
+          className="px-3 py-1.5 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-[12px] font-medium disabled:opacity-50"
+        >
+          {saving ? '保存中...' : '保存'}
+        </button>
+      </div>
+      {status && <div className="text-[11px] text-slate-500">{status}</div>}
+    </div>
   )
 }
 

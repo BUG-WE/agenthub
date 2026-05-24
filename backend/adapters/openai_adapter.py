@@ -15,6 +15,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from ..agents.registry import get_agent
+from ..services.settings import get_runtime_cli_command
 
 VLLM_API_BASE = os.getenv("VLLM_API_BASE", "http://100.120.169.119:8000")
 VLLM_MODEL = os.getenv("VLLM_MODEL", "./model")
@@ -81,6 +82,73 @@ def _agent_api_base(agent: Any, default: str = "") -> str:
 
 def _agent_api_key(agent: Any, default: str = "") -> str:
     return str(_attr(agent, "api_key", "") or _attr(agent, "apiKey", "") or default).strip()
+
+
+def _agent_cli_command(agent: Any) -> str:
+    return str(_attr(agent, "command", "") or _attr(agent, "commandPath", "") or _attr(agent, "cli_command", "")).strip()
+
+
+def _cli_default_command(provider: str) -> str:
+    if provider == "claude_code":
+        return "claude"
+    if provider == "codex_cli":
+        local_app_data = os.getenv("LOCALAPPDATA", "")
+        bundled = os.path.join(local_app_data, "OpenAI", "Codex", "bin", "codex.exe")
+        if local_app_data and os.path.exists(bundled):
+            return bundled
+        return "codex"
+    if provider == "gemini_cli":
+        return "gemini"
+    return ""
+
+
+def _resolve_cli_command(provider: str, agent: Any) -> tuple[str, str]:
+    agent_command = _agent_cli_command(agent)
+    if agent_command:
+        return agent_command, "agent"
+
+    runtime_command = get_runtime_cli_command(provider)
+    if runtime_command:
+        return runtime_command, "runtime"
+
+    env_name = {
+        "claude_code": "CLAUDE_CODE_COMMAND",
+        "codex_cli": "CODEX_COMMAND",
+        "gemini_cli": "GEMINI_COMMAND",
+    }.get(provider, "")
+    if env_name:
+        env_command = str(os.getenv(env_name, "")).strip()
+        if env_command:
+            return env_command, "env"
+
+    default_command = _cli_default_command(provider)
+    if default_command:
+        return default_command, "auto"
+
+    return "", "missing"
+
+
+def describe_cli_provider(provider: str, agent: Any | None = None) -> dict[str, Any]:
+    command, source = _resolve_cli_command(provider, agent or {})
+    available = bool(command and (os.path.exists(command) or shutil.which(command)))
+    provider_info = {
+        "claude_code": {"label": "Claude Code", "envName": "CLAUDE_CODE_COMMAND", "helpText": "可填 claude、claude.cmd，或完整可执行文件路径。"},
+        "codex_cli": {"label": "Codex CLI", "envName": "CODEX_COMMAND", "helpText": "可填 codex、codex.exe，或完整可执行文件路径。"},
+        "gemini_cli": {"label": "Gemini CLI", "envName": "GEMINI_COMMAND", "helpText": "可填 gemini，或完整可执行文件路径（如 npm 全局安装的 gemini）。"},
+    }
+    info = provider_info.get(provider, {"label": provider, "envName": "", "helpText": ""})
+
+    return {
+        "provider": provider,
+        "label": info["label"],
+        "envName": info["envName"],
+        "configuredCommand": _agent_cli_command(agent or {}),
+        "resolvedCommand": command,
+        "available": available,
+        "source": source,
+        "helpText": info["helpText"],
+        "fallbackCommand": _cli_default_command(provider),
+    }
 
 
 def _system_prompt_for(agent: Any) -> str:
@@ -153,7 +221,37 @@ def _history_to_prompt(messages: list[Any], agent: Any) -> str:
     return "\n".join(lines).strip()
 
 
+def _decode_output(data: bytes | None) -> str:
+    """Decode CLI output with encoding detection (UTF-8 first, then system locale)."""
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        import locale
+        sys_enc = locale.getpreferredencoding(False)
+        if sys_enc and sys_enc.lower() not in ("utf-8", "utf8"):
+            return data.decode(sys_enc, errors="replace")
+    except Exception:
+        pass
+    return data.decode("utf-8", errors="replace")
+
+
+def _clean_cli_output(text: str) -> str:
+    """Strip Windows process-management noise from CLI output."""
+    import re
+    # Remove lines that are clearly process management: "成功: 已终止 PID ...", "SUCCESS: ..."
+    text = re.sub(r'^[成失或]*[：:]\s*[已终]*[止]*\s*PID\s*\d+.*$', '', text, flags=re.MULTILINE)
+    # Remove empty lines created by the above
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
+
 async def _run_cli(args: list[str], *, timeout: float = AGENT_CLI_TIMEOUT_SECONDS) -> tuple[int, str, str]:
+    import subprocess
+
     executable = shutil.which(args[0]) or args[0]
     try:
         process = await asyncio.create_subprocess_exec(
@@ -162,6 +260,31 @@ async def _run_cli(args: list[str], *, timeout: float = AGENT_CLI_TIMEOUT_SECOND
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except (NotImplementedError, RuntimeError):
+        loop = asyncio.get_running_loop()
+        try:
+            result = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: subprocess.run(
+                        [executable, *args[1:]],
+                        capture_output=True,
+                        timeout=timeout,
+                    ),
+                ),
+                timeout=timeout + 5,
+            )
+            return (
+                result.returncode,
+                _clean_cli_output(_decode_output(result.stdout)),
+                _clean_cli_output(_decode_output(result.stderr)),
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", f"命令超过 {timeout:.0f}s 未完成"
+        except FileNotFoundError:
+            return 127, "", f"未找到命令 {args[0]}"
+        except OSError as exc:
+            return 126, "", str(exc)
     except FileNotFoundError:
         return 127, "", f"未找到命令 {args[0]}"
     except OSError as exc:
@@ -175,8 +298,8 @@ async def _run_cli(args: list[str], *, timeout: float = AGENT_CLI_TIMEOUT_SECOND
         return 124, "", f"命令超过 {timeout:.0f}s 未完成"
     return (
         int(process.returncode or 0),
-        stdout.decode("utf-8", errors="replace"),
-        stderr.decode("utf-8", errors="replace"),
+        _clean_cli_output(_decode_output(stdout)),
+        _clean_cli_output(_decode_output(stderr)),
     )
 
 class MockAdapter(AgentAdapter):
@@ -361,12 +484,14 @@ class ClaudeCodeAdapter(AgentAdapter):
     label = "Claude Code"
 
     def _command(self) -> str:
-        return str(os.getenv("CLAUDE_CODE_COMMAND", CLAUDE_CODE_COMMAND)).strip() or "claude"
+        command, _ = _resolve_cli_command(self.provider, {})
+        return command or "claude"
 
     async def stream(self, messages: list[Any], agent: Any) -> AsyncIterator[str]:
-        command = self._command()
-        if shutil.which(command) is None:
-            yield f"[Claude Code 未安装] 未找到命令 {command}，请安装 Claude Code CLI 或设置 CLAUDE_CODE_COMMAND。\n\n"
+        command, source = _resolve_cli_command(self.provider, agent)
+        if not command or shutil.which(command) is None:
+            info = describe_cli_provider(self.provider, agent)
+            yield f"[Claude Code 未安装] 未找到可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}，请在联系人详情里填写命令路径，或设置 {info['envName']}。\n\n"
             return
 
         prompt = _history_to_prompt(messages, agent)
@@ -386,13 +511,14 @@ class ClaudeCodeAdapter(AgentAdapter):
             yield stdout
 
     async def test(self, agent: Any) -> AdapterTestResult:
-        command = self._command()
-        if shutil.which(command) is None:
-            return AdapterTestResult(False, f"Claude Code 未安装：未找到命令 {command}")
+        command, source = _resolve_cli_command(self.provider, agent)
+        if not command or shutil.which(command) is None:
+            info = describe_cli_provider(self.provider, agent)
+            return AdapterTestResult(False, f"Claude Code 未配置可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}。请填写命令路径或设置 {info['envName']}。")
         code, stdout, stderr = await _run_cli([command, "--version"], timeout=15.0)
         if code != 0:
-            return AdapterTestResult(False, f"Claude Code 命令不可用：{stderr or stdout or f'exit code {code}'}")
-        return AdapterTestResult(True, f"Claude Code CLI 可用：{(stdout or stderr).strip()}")
+            return AdapterTestResult(False, f"Claude Code 命令可见但不可执行（来源：{source}）：{stderr or stdout or f'exit code {code}'}")
+        return AdapterTestResult(True, f"Claude Code CLI 可用：{(stdout or stderr).strip()}（来源：{source or 'auto'}）")
 
 
 class CodexCliAdapter(AgentAdapter):
@@ -400,19 +526,14 @@ class CodexCliAdapter(AgentAdapter):
     label = "Codex CLI"
 
     def _command(self) -> str:
-        configured = str(os.getenv("CODEX_COMMAND", CODEX_COMMAND)).strip()
-        if configured:
-            return configured
-        local_app_data = os.getenv("LOCALAPPDATA", "")
-        bundled = os.path.join(local_app_data, "OpenAI", "Codex", "bin", "codex.exe")
-        if local_app_data and os.path.exists(bundled):
-            return bundled
-        return "codex"
+        command, _ = _resolve_cli_command(self.provider, {})
+        return command or "codex"
 
     async def stream(self, messages: list[Any], agent: Any) -> AsyncIterator[str]:
-        command = self._command()
-        if shutil.which(command) is None:
-            yield f"[Codex CLI 未安装] 未找到命令 {command}，请安装 Codex CLI 或设置 CODEX_COMMAND。\n\n"
+        command, source = _resolve_cli_command(self.provider, agent)
+        if not command or shutil.which(command) is None:
+            info = describe_cli_provider(self.provider, agent)
+            yield f"[Codex CLI 未安装] 未找到可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}，请在联系人详情里填写命令路径，或设置 {info['envName']}。\n\n"
             return
 
         prompt = _history_to_prompt(messages, agent)
@@ -424,13 +545,66 @@ class CodexCliAdapter(AgentAdapter):
         yield stdout
 
     async def test(self, agent: Any) -> AdapterTestResult:
-        command = self._command()
-        if shutil.which(command) is None:
-            return AdapterTestResult(False, f"Codex CLI 未安装：未找到命令 {command}")
+        command, source = _resolve_cli_command(self.provider, agent)
+        if not command or shutil.which(command) is None:
+            info = describe_cli_provider(self.provider, agent)
+            return AdapterTestResult(False, f"Codex CLI 未配置可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}。请填写命令路径或设置 {info['envName']}。")
         code, stdout, stderr = await _run_cli([command, "--version"], timeout=15.0)
         if code != 0:
-            return AdapterTestResult(False, f"Codex CLI 命令不可用：{stderr or stdout or f'exit code {code}'}")
-        return AdapterTestResult(True, f"Codex CLI 可用：{(stdout or stderr).strip()}")
+            return AdapterTestResult(False, f"Codex CLI 命令可见但不可执行（来源：{source}）：{stderr or stdout or f'exit code {code}'}")
+        return AdapterTestResult(True, f"Codex CLI 可用：{(stdout or stderr).strip()}（来源：{source or 'auto'}）")
+
+
+class GeminiCliAdapter(AgentAdapter):
+    provider = "gemini_cli"
+    label = "Gemini CLI"
+
+    def _command(self) -> str:
+        command, _ = _resolve_cli_command(self.provider, {})
+        return command or "gemini"
+
+    async def stream(self, messages: list[Any], agent: Any) -> AsyncIterator[str]:
+        try:
+            command, source = _resolve_cli_command(self.provider, agent)
+            if not command or shutil.which(command) is None:
+                info = describe_cli_provider(self.provider, agent)
+                yield f"[Gemini CLI 未安装] 未找到可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}，请在联系人详情里填写命令路径，或设置 {info['envName']}。\n\n"
+                return
+
+            prompt = _history_to_prompt(messages, agent)
+            args = [command, "-p", prompt]
+            model = _agent_model(agent)
+            if model:
+                args.extend(["--model", model])
+
+            code, stdout, stderr = await _run_cli(args)
+            if code != 0:
+                yield f"[Gemini CLI 错误: {stderr or stdout or f'exit code {code}'}]\n\n"
+                return
+            try:
+                payload = json.loads(stdout)
+                yield str(payload.get("result") or payload.get("message") or stdout)
+            except json.JSONDecodeError:
+                yield stdout
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            yield f"[Gemini CLI 异常: {repr(exc)}]\n\n"
+
+    async def test(self, agent: Any) -> AdapterTestResult:
+        try:
+            command, source = _resolve_cli_command(self.provider, agent)
+            if not command or shutil.which(command) is None:
+                info = describe_cli_provider(self.provider, agent)
+                return AdapterTestResult(False, f"Gemini CLI 未配置可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}。请填写命令路径或设置 {info['envName']}。")
+            code, stdout, stderr = await _run_cli([command, "--version"], timeout=15.0)
+            if code != 0:
+                return AdapterTestResult(False, f"Gemini CLI 命令可见但不可执行（来源：{source}）：{stderr or stdout or f'exit code {code}'}")
+            return AdapterTestResult(True, f"Gemini CLI 可用：{(stdout or stderr).strip()}（来源：{source or 'auto'}）")
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            return AdapterTestResult(False, f"Gemini CLI 测试异常：{repr(exc)}")
 
 
 _MOCK_ADAPTER = MockAdapter()
@@ -463,6 +637,7 @@ _ADAPTERS: dict[str, AgentAdapter] = {
     "anthropic": AnthropicMessagesAdapter(),
     "claude_code": ClaudeCodeAdapter(),
     "codex_cli": CodexCliAdapter(),
+    "gemini_cli": GeminiCliAdapter(),
     "openai_compatible": OpenAICompatibleAdapter(
         provider="openai_compatible",
         label="OpenAI-compatible",

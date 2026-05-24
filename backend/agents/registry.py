@@ -13,7 +13,7 @@ class AgentMeta:
     avatar: str
     description: str = ""               # shown in @mention picker
     tags: list[str] | None = None       # UI labels
-    provider: str = "vllm"              # vllm | anthropic | openai | qwen | claude_code | codex_cli | openai_compatible
+    provider: str = "vllm"              # vllm | anthropic | openai | qwen | claude_code | codex_cli | gemini_cli | openai_compatible
     model: str = ""                     # model name override (empty = use default)
     system_prompt: str = ""             # role-specific prompt
     enabled: bool = True                # whether this agent is selectable
@@ -93,6 +93,18 @@ AGENTS: list[AgentMeta] = [
         system_prompt=(
             "你是 Qwen，阿里云通义千问大模型。"
             "你擅长中文理解和多轮对话。请用中文回复。"
+        ),
+    ),
+    AgentMeta(
+        name="Gemini CLI",
+        avatar="\U0001F52E",          # 🔮
+        description="Google Gemini CLI — 命令行 AI 编码助手",
+        tags=["Gemini", "CLI Agent"],
+        provider="gemini_cli",
+        system_prompt=(
+            "你是 Gemini，Google 的多模态 AI 助手，通过 Gemini CLI 运行。"
+            "你擅长代码生成、Bug 修复和多模态分析。"
+            "请用中文回复，保持清晰专业。"
         ),
     ),
     AgentMeta(

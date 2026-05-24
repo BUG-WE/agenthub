@@ -8,11 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..adapters.openai_adapter import test_agent_connection as run_agent_connection_test
+from ..adapters.openai_adapter import describe_cli_provider, test_agent_connection as run_agent_connection_test
 from ..adapters.openai_adapter import test_agent_connection_config
 from ..agents.registry import agent_meta_from_custom, list_agents
 from ..database import get_db_session
 from ..models import CustomAgent
+from ..services.settings import get_runtime_cli_commands, save_runtime_cli_commands
 from ..schemas import AgentConnectionTestRequest, AgentCreateRequest, AgentUpdateRequest, serialize_agent
 
 router = APIRouter()
@@ -36,6 +37,11 @@ async def get_agents(db_session: AsyncSession = Depends(get_db_session)) -> list
     return [serialize_agent(agent) for agent in [*list_agents(), *custom_agents]]
 
 
+@router.get("/agents/runtime-config")
+async def get_runtime_config(db_session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
+    return await get_runtime_cli_commands(db_session)
+
+
 @router.post("/agents/test")
 async def test_agent_connection(data: AgentConnectionTestRequest) -> dict[str, Any]:
     """Test an Agent API config without saving it."""
@@ -46,6 +52,27 @@ async def test_agent_connection(data: AgentConnectionTestRequest) -> dict[str, A
         model=data.model,
     )
     return {"ok": ok, "message": message}
+
+
+@router.get("/agents/cli-info/{provider}")
+async def get_cli_info(provider: str) -> dict[str, Any]:
+    """Return CLI detection status for a provider (claude_code / codex_cli / gemini_cli)."""
+    if provider not in ("claude_code", "codex_cli", "gemini_cli"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid CLI provider")
+    return describe_cli_provider(provider)
+
+
+@router.patch("/agents/runtime-config")
+async def update_runtime_config(
+    data: dict[str, Any],
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    return await save_runtime_cli_commands(
+        db_session,
+        claude_code_command=data.get("claudeCodeCommand"),
+        codex_command=data.get("codexCommand"),
+        gemini_command=data.get("geminiCommand"),
+    )
 
 
 @router.post("/agents/{agent_name}/test")

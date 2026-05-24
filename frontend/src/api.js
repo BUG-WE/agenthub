@@ -57,6 +57,28 @@ export async function fetchAgents() {
   return res.json()
 }
 
+export async function fetchCliInfo(provider) {
+  const res = await fetch(`${API_BASE}/agents/cli-info/${encodeURIComponent(provider)}`)
+  if (!res.ok) throw new Error(`Failed to fetch CLI info: ${res.status}`)
+  return res.json()
+}
+
+export async function fetchRuntimeAgentConfig() {
+  const res = await fetch(`${API_BASE}/agents/runtime-config`)
+  if (!res.ok) throw new Error(`Failed to fetch runtime agent config: ${res.status}`)
+  return res.json()
+}
+
+export async function updateRuntimeAgentConfig(updates) {
+  const res = await fetch(`${API_BASE}/agents/runtime-config`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+  if (!res.ok) throw new Error(`Failed to update runtime agent config: ${res.status}`)
+  return res.json()
+}
+
 export async function createAgent(agent) {
   const res = await fetch(`${API_BASE}/agents`, {
     method: 'POST',

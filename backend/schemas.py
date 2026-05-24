@@ -41,7 +41,7 @@ class AgentCreateRequest(BaseModel):
     avatar: str = Field(default="🤖", min_length=1, max_length=32)
     description: str = Field(default="", max_length=500)
     tags: list[str] = Field(default_factory=list, max_length=8)
-    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli"] = "openai_compatible"
+    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli", "gemini_cli"] = "openai_compatible"
     api_base: str = Field(default="", validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
     api_key: str = Field(default="", validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str = Field(default="", max_length=255)
@@ -62,7 +62,7 @@ class AgentCreateRequest(BaseModel):
 class AgentConnectionTestRequest(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli"] = "openai_compatible"
+    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli", "gemini_cli"] = "openai_compatible"
     api_base: str = Field(default="", validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
     api_key: str = Field(default="", validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str = Field(default="", max_length=255)
@@ -75,7 +75,7 @@ class AgentUpdateRequest(BaseModel):
     avatar: str | None = Field(default=None, min_length=1, max_length=32)
     description: str | None = Field(default=None, max_length=500)
     tags: list[str] | None = Field(default=None, max_length=8)
-    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli"] | None = None
+    provider: Literal["openai_compatible", "anthropic", "claude_code", "codex_cli", "gemini_cli"] | None = None
     api_base: str | None = Field(default=None, validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
     api_key: str | None = Field(default=None, validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str | None = Field(default=None, max_length=255)
