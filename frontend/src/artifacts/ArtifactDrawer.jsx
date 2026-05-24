@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, FileCode2, FileText, Monitor, X } from 'lucide-react'
+import HtmlPreview from './HtmlPreview'
 
 function artifactBody(artifact) {
   return artifact?.code || artifact?.content || ''
@@ -53,11 +54,10 @@ function DiffPreview({ code }) {
 function PreviewPane({ artifact, code }) {
   if (artifact?.type === 'html') {
     return (
-      <iframe
+      <HtmlPreview
+        code={code}
         title={artifact.title || 'HTML Preview'}
-        sandbox="allow-forms allow-modals allow-popups allow-scripts"
-        srcDoc={code || '<!doctype html><html><body></body></html>'}
-        className="w-full h-full bg-white"
+        filename={artifact.filename}
       />
     )
   }
@@ -170,19 +170,23 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
 
       <div className="flex-1 overflow-hidden">
         {tab === 'preview' ? (
-          <div className="h-full flex flex-col p-4 bg-slate-50">
-            <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              <span className="ml-3 text-[10px] text-slate-400 font-mono">
-                {artifact?.type === 'html' ? 'inline-preview.agenthub' : artifact?.filename || 'agenthub-artifact'}
-              </span>
+          artifact?.type === 'html' ? (
+            <PreviewPane artifact={artifact} code={code} />
+          ) : (
+            <div className="h-full flex flex-col p-4 bg-slate-50">
+              <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                <span className="ml-3 text-[10px] text-slate-400 font-mono">
+                  {artifact?.filename || 'agenthub-artifact'}
+                </span>
+              </div>
+              <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 overflow-hidden">
+                <PreviewPane artifact={artifact} code={code} />
+              </div>
             </div>
-            <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 overflow-hidden">
-              <PreviewPane artifact={artifact} code={code} />
-            </div>
-          </div>
+          )
         ) : (
           <div className="h-full flex flex-col bg-slate-900">
             <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">

@@ -1,5 +1,6 @@
 import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2 } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
+import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 
 function TaskStatusCard({ steps }) {
   if (!steps || steps.length === 0) return null
@@ -53,10 +54,21 @@ function artifactActionLabel(type) {
   return '查看源码'
 }
 
+function downloadFilenameFor(artifact) {
+  const explicit = (artifact.filename || '').trim()
+  if (explicit) return explicit
+  const base = (artifact.title || 'agenthub-artifact').trim() || 'agenthub-artifact'
+  if (artifact.type === 'html') {
+    return /\.html?$/i.test(base) ? base : `${base.replace(/\.[^./\\]+$/, '')}.html`
+  }
+  return base.includes('.') ? base : `${base}.txt`
+}
+
 function downloadArtifact(artifact) {
   const body = artifactBody(artifact)
-  const filename = artifact.filename || artifact.title || 'agenthub-artifact.txt'
-  const mimeType = artifact.mimeType || 'text/plain;charset=utf-8'
+  const filename = downloadFilenameFor(artifact)
+  const defaultMime = artifact.type === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'
+  const mimeType = artifact.mimeType || defaultMime
   const blob = artifact.encoding === 'base64'
     ? new Blob([Uint8Array.from(atob(body), char => char.charCodeAt(0))], { type: mimeType })
     : new Blob([body], { type: mimeType })
@@ -73,8 +85,9 @@ function downloadArtifact(artifact) {
 function ArtifactCard({ artifact, onOpen }) {
   const Icon = artifactIcon(artifact.type)
   const body = artifactBody(artifact)
+  const isHtml = artifact.type === 'html'
   const lines = body.split('\n').slice(0, 8)
-  const canDownload = artifact.type === 'file'
+  const canDownload = artifact.type === 'file' || artifact.type === 'html'
 
   return (
     <div className="bg-[#f8f9fb] border border-[#dee0e3] rounded-xl overflow-hidden shadow-sm min-w-[320px] max-w-full">
@@ -88,21 +101,25 @@ function ArtifactCard({ artifact, onOpen }) {
         </span>
       </div>
 
-      <pre className="px-4 py-3 text-[12px] text-slate-500 font-mono leading-5 overflow-hidden max-h-[140px] select-none">
-        {body ? (
-          <>
-            {lines.map((line, i) => (
-              <div key={i} className="flex">
-                <span className="text-slate-300 w-7 text-right mr-3 shrink-0 select-none">{i + 1}</span>
-                <span className="truncate">{line || ' '}</span>
-              </div>
-            ))}
-            {body.split('\n').length > 8 && <span className="text-slate-400">...</span>}
-          </>
-        ) : (
-          <span className="text-slate-400">附件内容将在详情中显示</span>
-        )}
-      </pre>
+      {isHtml ? (
+        <HtmlThumbnail code={body} title={artifact.title} onClick={onOpen} />
+      ) : (
+        <pre className="px-4 py-3 text-[12px] text-slate-500 font-mono leading-5 overflow-hidden max-h-[140px] select-none">
+          {body ? (
+            <>
+              {lines.map((line, i) => (
+                <div key={i} className="flex">
+                  <span className="text-slate-300 w-7 text-right mr-3 shrink-0 select-none">{i + 1}</span>
+                  <span className="truncate">{line || ' '}</span>
+                </div>
+              ))}
+              {body.split('\n').length > 8 && <span className="text-slate-400">...</span>}
+            </>
+          ) : (
+            <span className="text-slate-400">附件内容将在详情中显示</span>
+          )}
+        </pre>
+      )}
 
       <div className="px-4 py-2.5 border-t border-[#dee0e3] bg-white/40 flex items-center gap-3">
         <button
@@ -128,6 +145,7 @@ function ArtifactCard({ artifact, onOpen }) {
 }
 
 function DeploymentCard({ deployment, onOpen }) {
+  const inline = deployment.inline || !deployment.url
   return (
     <div className="bg-white border border-emerald-200 rounded-xl p-4 shadow-sm min-w-[280px] max-w-full">
       <div className="flex items-center gap-2 mb-3">
@@ -135,11 +153,19 @@ function DeploymentCard({ deployment, onOpen }) {
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
           <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
         </span>
-        <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">预览已就绪</span>
+        <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">
+          {inline ? '内联预览已就绪' : '预览已就绪'}
+        </span>
       </div>
-      <div className="text-[13px] text-slate-500 mb-3 font-mono truncate bg-slate-50 rounded-lg px-3 py-1.5 border border-[#dee0e3]">
-        {deployment.url}
-      </div>
+      {inline ? (
+        <div className="text-[12px] text-slate-500 mb-3 leading-relaxed">
+          {deployment.artifactTitle || '页面'} 已在沙箱中渲染，可放大查看。
+        </div>
+      ) : (
+        <div className="text-[13px] text-slate-500 mb-3 font-mono truncate bg-slate-50 rounded-lg px-3 py-1.5 border border-[#dee0e3]">
+          {deployment.url}
+        </div>
+      )}
       <button
         onClick={onOpen}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-[12px] font-medium hover:bg-emerald-100 transition-colors"
@@ -188,7 +214,9 @@ export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }
             onOpen={() => onOpenArtifact(item)}
           />
         ))}
-        {deployment && <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />}
+        {deployment && !(deployment.inline || !deployment.url) && (
+          <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />
+        )}
       </div>
     </div>
   )

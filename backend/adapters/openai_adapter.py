@@ -164,12 +164,37 @@ def _system_prompt_for(agent: Any) -> str:
 
 
 def _build_openai_messages(history: list[dict[str, Any]], agent: Any) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = [{"role": "system", "content": _system_prompt_for(agent)}]
+    """Build OpenAI-style messages with a single leading system message.
+
+    Some chat templates (Qwen3, certain Llama variants served via vLLM) accept
+    only one system message at index 0; additional system messages get rendered
+    mid-conversation and the server rejects the request with
+    "System message must be at the beginning." We defensively collapse every
+    system fragment we receive into one system block and strip any system
+    messages that appear later in the conversation.
+    """
+    system_parts: list[str] = []
+    agent_prompt = _system_prompt_for(agent).strip()
+    if agent_prompt:
+        system_parts.append(agent_prompt)
+
+    conversation: list[dict[str, str]] = []
     for msg in history:
         role = str(msg.get("role", "user"))
-        content = str(msg.get("content", ""))
-        if role in ("user", "assistant", "system") and content:
-            messages.append({"role": role, "content": content})
+        content = str(msg.get("content", "")).strip()
+        if not content:
+            continue
+        if role == "system":
+            if content not in system_parts:
+                system_parts.append(content)
+            continue
+        if role in ("user", "assistant"):
+            conversation.append({"role": role, "content": content})
+
+    messages: list[dict[str, str]] = []
+    if system_parts:
+        messages.append({"role": "system", "content": "\n\n".join(system_parts)})
+    messages.extend(conversation)
     return messages
 
 

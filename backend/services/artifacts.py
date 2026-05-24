@@ -82,7 +82,7 @@ def artifact_context_for_prompt(artifact: dict[str, Any] | None, deployment: dic
         payload["deployment"] = {
             key: value
             for key, value in deployment.items()
-            if key in {"url", "status", "artifactId", "artifactTitle"} and value is not None
+            if key in {"url", "status", "artifactId", "artifactTitle", "inline"} and value is not None
         }
 
     return "[AgentHub artifact context]\n" + json.dumps(payload, ensure_ascii=False, indent=2)
@@ -173,6 +173,41 @@ def _artifacts_from_payload(payload: Any) -> tuple[list[dict[str, Any]], list[di
     return artifacts, deployments
 
 
+_CODE_EXTENSIONS = {
+    "py", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+    "java", "kt", "scala", "groovy",
+    "c", "h", "cc", "cpp", "hpp", "cxx",
+    "go", "rs", "rb", "php", "swift", "m", "mm",
+    "cs", "fs", "vb",
+    "sh", "bash", "zsh", "ps1", "bat", "cmd",
+    "css", "scss", "sass", "less",
+    "json", "xml", "yaml", "yml", "toml", "ini", "conf",
+    "sql", "graphql", "gql",
+    "vue", "svelte", "astro",
+    "md", "markdown", "rst",
+    "dockerfile", "makefile",
+}
+
+
+def _infer_type_from_filename(filename: str) -> str:
+    if not filename:
+        return ""
+    name = filename.strip().lower()
+    ext = name.rsplit(".", 1)[-1] if "." in name else name
+    if ext in {"html", "htm", "xhtml"}:
+        return "html"
+    if ext in {"diff", "patch"}:
+        return "diff"
+    if ext in _CODE_EXTENSIONS:
+        return "code"
+    return ""
+
+
+def _looks_like_html(text: str) -> bool:
+    head = (text or "")[:512].lstrip().lower()
+    return head.startswith("<!doctype html") or head.startswith("<html") or "<body" in head
+
+
 def _normalize_artifact(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -189,13 +224,28 @@ def _normalize_artifact(value: Any) -> dict[str, Any] | None:
     filename = str(value.get("filename") or value.get("file") or value.get("path") or "").strip()
     language = str(value.get("language") or value.get("lang") or "").strip().lower()
 
-    if not artifact_type:
-        if filename and not language:
-            artifact_type = "file"
-        elif language in {"html", "htm"} or "html" in value:
+    inferred = _infer_type_from_filename(filename)
+
+    # Upgrade misclassified "file" artifacts when the filename or content clearly
+    # signals a richer type. Agents often default to file=true when wrapping
+    # HTML/diff content and lose the inline preview otherwise.
+    if artifact_type == "file":
+        if inferred in {"html", "diff"}:
+            artifact_type = inferred
+        elif language in {"html", "htm"} or _looks_like_html(code):
             artifact_type = "html"
-        elif language in {"diff", "patch"} or "diff" in value:
+        elif language in {"diff", "patch"}:
             artifact_type = "diff"
+
+    if not artifact_type:
+        if language in {"html", "htm"} or inferred == "html" or "html" in value or _looks_like_html(code):
+            artifact_type = "html"
+        elif language in {"diff", "patch"} or inferred == "diff" or "diff" in value:
+            artifact_type = "diff"
+        elif inferred == "code" or language:
+            artifact_type = "code"
+        elif filename:
+            artifact_type = "file"
         elif code:
             artifact_type = "code"
 
@@ -234,7 +284,7 @@ def _normalize_deployment(value: Any) -> dict[str, Any] | None:
         return None
     deployment = {
         key: value.get(key)
-        for key in ("url", "status", "artifactId", "artifactTitle")
+        for key in ("url", "status", "artifactId", "artifactTitle", "inline")
         if value.get(key) is not None
     }
     artifact = _normalize_artifact(value.get("artifact"))
@@ -245,17 +295,14 @@ def _normalize_deployment(value: Any) -> dict[str, Any] | None:
 
 def _select_deployment(deployments: list[dict[str, Any]], artifacts: list[dict[str, Any]]) -> dict[str, Any] | None:
     if deployments:
-        deployment = deployments[0]
-        if "url" not in deployment and deployment.get("artifactId"):
-            deployment["url"] = f"inline-preview://{deployment['artifactId']}"
-        return deployment
+        return deployments[0]
 
     html_artifact = next((item for item in artifacts if item.get("type") == "html"), None)
     if not html_artifact:
         return None
     return {
-        "url": f"inline-preview://{html_artifact.get('id', 'artifact')}",
         "status": "ready",
+        "inline": True,
         "artifactId": html_artifact.get("id"),
         "artifactTitle": html_artifact.get("title"),
         "artifact": html_artifact,
