@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
@@ -147,10 +147,16 @@ export default function App() {
   const [agents, setAgents] = useState([])
   const [sessions, setSessions] = useState([])
   const [activeSessionId, setActiveSessionId] = useState(null)
-  const [messages, setMessages] = useState([])
+  // Per-session message cache so background sessions keep streaming while the
+  // user is viewing another panel. Each entry is the rendered message list.
+  const [messagesBySession, setMessagesBySession] = useState({})
+  // Sessions whose history is currently being fetched, so we don't refetch.
+  const fetchedRef = useRef(new Set())
   const [drawerArtifact, setDrawerArtifact] = useState(null)
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
   const [runtimeAgentConfig, setRuntimeAgentConfig] = useState({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
+
+  const messages = activeSessionId ? messagesBySession[activeSessionId] || [] : []
 
   const contactAgents = useMemo(
     () => agents.filter(agent => agent.name !== 'Orchestrator'),
@@ -192,20 +198,47 @@ export default function App() {
     }
   }, [])
 
+  // Lazy-load message history for any session the user opens. Cached entries
+  // are not refetched so the streaming state is preserved across view switches.
+  //
+  // Deps deliberately exclude `messagesBySession`: when a WS broadcast arrives
+  // mid-fetch the cache mutates, which would otherwise trigger this effect's
+  // cleanup → flip `cancelled` to true → silently drop the fetched history.
+  // The `fetchedRef` guard is the only thing protecting against duplicate
+  // fetches; the merge below covers the opposite race (WS lands before fetch
+  // resolves) so the user message never gets clobbered by a stale snapshot.
   useEffect(() => {
-    if (!activeSessionId) {
-      setMessages([])
-      return
-    }
+    if (!activeSessionId) return
+    if (fetchedRef.current.has(activeSessionId)) return
 
+    fetchedRef.current.add(activeSessionId)
     let cancelled = false
     fetchMessages(activeSessionId)
       .then(data => {
-        if (!cancelled) {
-          setMessages(data.map(normalizeMessage))
-        }
+        if (cancelled) return
+        const fetched = data.map(normalizeMessage)
+        setMessagesBySession(prev => {
+          const existing = prev[activeSessionId] || []
+          if (!existing.length) {
+            return { ...prev, [activeSessionId]: fetched }
+          }
+          // Merge: prefer the WS (existing) version for any overlapping id,
+          // since WS is the live stream and may carry a more recent chunk than
+          // the server snapshot we just fetched. Fill in any historical
+          // messages from the server that WS hasn't seen.
+          const existingIds = new Set(existing.map(m => m.id))
+          const merged = [...existing]
+          for (const m of fetched) {
+            if (!existingIds.has(m.id)) merged.push(m)
+          }
+          merged.sort((a, b) => (a.id || 0) - (b.id || 0))
+          return { ...prev, [activeSessionId]: merged }
+        })
       })
-      .catch(err => console.error('Failed to load messages:', err))
+      .catch(err => {
+        fetchedRef.current.delete(activeSessionId)
+        console.error('Failed to load messages:', err)
+      })
 
     return () => {
       cancelled = true
@@ -227,40 +260,55 @@ export default function App() {
   }, [])
 
   const handleWsMessage = useCallback((data) => {
+    // Errors carry session_id when the dispatcher fails; show on that session.
     if (data.type === 'error') {
       console.error('[WS Error]', data.message, data.detail || data.errors || '')
-      if (activeSessionId) updateSessionStatus(activeSessionId, 'failed')
+      const targetId = typeof data.session_id === 'number' ? data.session_id : null
+      if (targetId !== null) updateSessionStatus(targetId, 'failed')
       return
     }
 
+    const sessionId = data.session_id
+    if (typeof sessionId !== 'number') return
+
     const normalized = normalizeMessage(data)
 
-    setMessages(prev => {
-      const idx = prev.findIndex(message => message.id === normalized.id)
+    setMessagesBySession(prev => {
+      const list = prev[sessionId] || []
+      const idx = list.findIndex(message => message.id === normalized.id)
+      let next
       if (idx >= 0) {
-        const next = [...prev]
+        next = [...list]
         next[idx] = normalized
-        return next
+      } else {
+        next = [...list, normalized]
       }
-      return [...prev, normalized]
+      return { ...prev, [sessionId]: next }
     })
 
     if (!data.is_user) {
-      updateSessionStatus(data.session_id, data.content ? 'success' : 'processing')
+      // While streaming the assistant content can be empty mid-flight; only
+      // mark success once we have actual text. Other concurrent tasks on the
+      // same session will still appear as their own messages.
+      updateSessionStatus(sessionId, data.content ? 'success' : 'processing')
     }
 
     if (data.content) {
       setSessions(prev =>
         prev.map(session =>
-          session.id === data.session_id
+          session.id === sessionId
             ? { ...session, preview: data.content.slice(0, 160), status: 'active', archived_at: null }
             : session,
         ),
       )
     }
-  }, [activeSessionId, updateSessionStatus])
+  }, [updateSessionStatus])
 
-  const { send: wsSend, connected } = useWebSocket(activeSessionId, handleWsMessage)
+  // Subscribe to every known session so background tasks keep streaming even
+  // when the user has switched panels. The hook reconciles diffs against the
+  // backend and re-subscribes after reconnects.
+  const subscribedSessionIds = useMemo(() => sessions.map(s => s.id), [sessions])
+  const { send: wsSend, connected } = useWebSocket(subscribedSessionIds, handleWsMessage)
 
   const activeSession = useMemo(() => {
     const session = sessions.find(item => item.id === activeSessionId)
@@ -278,6 +326,11 @@ export default function App() {
     setExpandedAgentId(prev => (prev === agentId ? null : agentId))
   }
 
+  const seedEmptyMessages = (sessionId) => {
+    fetchedRef.current.add(sessionId)
+    setMessagesBySession(prev => ({ ...prev, [sessionId]: [] }))
+  }
+
   const handleStartChat = async (agentId) => {
     const agentName = agentNameForId(agentId, agents)
     try {
@@ -286,7 +339,7 @@ export default function App() {
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId(normalized.parent_agent_id)
       setActiveSessionId(normalized.id)
-      setMessages([])
+      seedEmptyMessages(normalized.id)
     } catch (err) {
       console.error('Failed to create chat session:', err)
     }
@@ -300,7 +353,7 @@ export default function App() {
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId(normalized.parent_agent_id)
       setActiveSessionId(normalized.id)
-      setMessages([])
+      seedEmptyMessages(normalized.id)
     } catch (err) {
       console.error('Failed to create task:', err)
     }
@@ -316,7 +369,7 @@ export default function App() {
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId('orchestrator_group')
       setActiveSessionId(normalized.id)
-      setMessages([])
+      seedEmptyMessages(normalized.id)
     } catch (err) {
       console.error('Failed to create group chat:', err)
     }
@@ -404,11 +457,16 @@ export default function App() {
       await deleteSession(sessionId)
       const next = sessions.filter(session => session.id !== sessionId)
       setSessions(next)
+      setMessagesBySession(prev => {
+        if (!prev[sessionId]) return prev
+        const { [sessionId]: _removed, ...rest } = prev
+        return rest
+      })
+      fetchedRef.current.delete(sessionId)
       if (activeSessionId === sessionId) {
         const replacement = next[0] || null
         setActiveSessionId(replacement?.id || null)
         setExpandedAgentId(replacement?.parent_agent_id || 'bugwe')
-        setMessages([])
         setDrawerArtifact(null)
       }
     } catch (err) {
@@ -432,16 +490,20 @@ export default function App() {
     }
   }
 
-  const handleSend = (text) => {
-    if (!activeSessionId) return
+  // The WS dispatch is fire-and-forget. Users can queue multiple prompts on
+  // the active session without waiting for the previous one to finish, and
+  // they can keep firing tasks on other sessions in parallel via the sidebar.
+  const handleSend = (text, targetSessionId) => {
+    const sessionId = targetSessionId || activeSessionId
+    if (!sessionId) return
 
     const sent = wsSend({
-      session_id: activeSessionId,
+      session_id: sessionId,
       content: text,
     })
 
     if (sent) {
-      updateSessionStatus(activeSessionId, 'processing')
+      updateSessionStatus(sessionId, 'processing')
     }
   }
 
@@ -458,12 +520,35 @@ export default function App() {
     setDrawerArtifact(updated)
     if (!updated?.messageId) return
 
-    const current = messages.find(message => message.id === updated.messageId)
+    // Find which session this message lives in; usually the active one, but
+    // the drawer may outlive a session switch.
+    let owningSessionId = null
+    let current = null
+    for (const [sessionIdKey, list] of Object.entries(messagesBySession)) {
+      const hit = list.find(message => message.id === updated.messageId)
+      if (hit) {
+        owningSessionId = Number(sessionIdKey)
+        current = hit
+        break
+      }
+    }
+    if (owningSessionId === null) return
+
     const nextArtifact = replaceArtifactItem(current?.artifact, updated)
     try {
       const saved = await updateMessageArtifact(updated.messageId, nextArtifact)
       const normalized = normalizeMessage(saved)
-      setMessages(prev => prev.map(message => (message.id === normalized.id ? normalized : message)))
+
+      setMessagesBySession(prev => {
+        const list = prev[owningSessionId]
+        if (!list) return prev
+        return {
+          ...prev,
+          [owningSessionId]: list.map(message =>
+            message.id === normalized.id ? normalized : message,
+          ),
+        }
+      })
 
       const refreshedArtifact = normalized.artifact?.type === 'collection'
         ? normalized.artifact.items.find(item => sameArtifactItem(item, updated))
