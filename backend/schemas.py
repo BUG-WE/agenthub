@@ -88,9 +88,16 @@ class AgentCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_provider_config(self) -> "AgentCreateRequest":
-        if self.provider in {"openai_compatible", "anthropic"}:
+        # Anthropic always requires a real key. OpenAI-compatible endpoints
+        # often run without auth (vLLM, Ollama, lm-studio, llama.cpp server),
+        # so we only enforce api_base + model for that provider and let the
+        # adapter substitute "EMPTY" when api_key is blank.
+        if self.provider == "anthropic":
             if not self.api_base.strip() or not self.api_key.strip() or not self.model.strip():
-                raise ValueError("API Base、API Key 和底层模型名称都不能为空")
+                raise ValueError("Anthropic 需要 API Base、API Key 和底层模型名称")
+        elif self.provider == "openai_compatible":
+            if not self.api_base.strip() or not self.model.strip():
+                raise ValueError("API Base 和底层模型名称不能为空")
         return self
 
 

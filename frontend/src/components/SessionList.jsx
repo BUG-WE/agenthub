@@ -312,8 +312,12 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
     setTestResult(null)
   }
   const isCliProvider = form.provider === 'claude_code' || form.provider === 'codex_cli' || form.provider === 'gemini_cli'
-  const isValid = form.name.trim() && (isCliProvider || (form.model.trim() && form.apiBase.trim() && form.apiKey.trim()))
-  const canTest = isCliProvider || (form.model.trim() && form.apiBase.trim() && form.apiKey.trim())
+  // Only Anthropic strictly needs an api key — vLLM / Ollama / lm-studio /
+  // self-hosted OpenAI-compatible endpoints often run without auth.
+  const requiresApiKey = form.provider === 'anthropic'
+  const hasHttpBasics = form.model.trim() && form.apiBase.trim() && (!requiresApiKey || form.apiKey.trim())
+  const isValid = form.name.trim() && (isCliProvider || hasHttpBasics)
+  const canTest = isCliProvider || hasHttpBasics
 
   const buildPayload = () => ({
     name: form.name.trim(),
@@ -404,7 +408,13 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
       {!isCliProvider && (
         <>
           <TextField label="API Base" value={form.apiBase} onChange={value => setField('apiBase', value)} placeholder="例如：https://api.example.com/v1" />
-          <TextField label="API Key" value={form.apiKey} onChange={value => setField('apiKey', value)} placeholder="粘贴这个 Agent 使用的 API Key" type="password" />
+          <TextField
+            label={requiresApiKey ? 'API Key' : 'API Key（可选，本地 vLLM/Ollama 留空即可）'}
+            value={form.apiKey}
+            onChange={value => setField('apiKey', value)}
+            placeholder={requiresApiKey ? '粘贴这个 Agent 使用的 API Key' : '若服务端无需鉴权可留空'}
+            type="password"
+          />
         </>
       )}
       {testResult && (

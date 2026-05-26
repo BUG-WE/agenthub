@@ -14,7 +14,9 @@
       "Bash(findstr \":8000\")",
       "PowerShell($p = Get-Process -Id 208448 -ErrorAction SilentlyContinue; if \\($p\\) { \"${\\($p.ProcessName\\)} PID=$\\($p.Id\\)\" } else { 'no proc' })",
       "PowerShell(Get-Process -Id 208448)",
-      "Bash(backend/.venv/Scripts/python.exe)"
+      "Bash(backend/.venv/Scripts/python.exe)",
+      "Bash(Get-ChildItem -Path \"D:\\\\MyProject\\\\agenthub\" -Recurse -Depth 2 -Name)",
+      "Bash(Select-Object -First 50)"
     ]
   }
 }

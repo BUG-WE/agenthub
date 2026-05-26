@@ -728,6 +728,10 @@ _ADAPTERS: dict[str, AgentAdapter] = {
         provider="openai_compatible",
         label="OpenAI-compatible",
         key_name="API Key",
+        # vLLM / Ollama / lm-studio / llama.cpp servers commonly run without
+        # auth; fall back to the placeholder "EMPTY" key when the user omits
+        # one rather than refusing to connect.
+        require_api_key=False,
     ),
 }
 
