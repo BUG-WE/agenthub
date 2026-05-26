@@ -57,7 +57,7 @@ function TaskActionsMenu({ task, onArchive, onRestore, onTogglePin, onDelete, on
         className="w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 hover:bg-slate-50 transition-colors"
       >
         {isArchived ? <RotateCcw size={13} /> : <Archive size={13} />}
-        <span>{isArchived ? '恢复待处理' : '标记完成'}</span>
+        <span>{isArchived ? '恢复任务' : '归档任务'}</span>
       </button>
       <button
         onClick={() => {
@@ -802,8 +802,10 @@ export default function SessionList({
   agents,
   sessions,
   activeId,
+  activeAgentId,
   expandedAgentId,
   onToggleAgent,
+  onSelectAgent,
   onSelectSession,
   onCreateTask,
   onStartChat,
@@ -930,16 +932,38 @@ export default function SessionList({
             if (!agentMatchesSearch(agent, tasks)) return null
             const isExpanded = expandedAgentId === agent.id
             const hasActive = tasks.some(task => task.id === activeId)
+            const isAgentActive = activeAgentId === agent.id
 
             return (
               <div key={agent.id}>
                 <button
-                  onClick={() => onToggleAgent(agent.id)}
+                  onClick={() => {
+                    onSelectAgent(agent.id)
+                    if (!isExpanded) onToggleAgent(agent.id)
+                  }}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-xl text-left transition-all group ${
-                    hasActive ? 'bg-[#e4edff]' : 'hover:bg-white/60'
+                    hasActive || isAgentActive ? 'bg-[#e4edff]' : 'hover:bg-white/60'
                   }`}
                 >
-                  <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 shrink-0 ${isExpanded ? '' : '-rotate-90'}`} />
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    title={isExpanded ? '收起任务' : '展开任务'}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onToggleAgent(agent.id)
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onToggleAgent(agent.id)
+                      }
+                    }}
+                    className="shrink-0 rounded-md p-0.5 hover:bg-white"
+                  >
+                    <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
+                  </span>
                   <span
                     role="button"
                     tabIndex={0}
@@ -960,7 +984,7 @@ export default function SessionList({
                     {agent.emoji}
                   </span>
                   <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-medium text-slate-700 truncate">{agent.name}</div>
+                    <div className={`text-[13px] font-medium truncate ${isAgentActive ? 'text-[#3370ff]' : 'text-slate-700'}`}>{agent.name}</div>
                     <div className="flex gap-1 mt-0.5">
                       {(agent.custom ? [agent.model || 'custom'] : agent.tags).slice(0, 2).map(tag => (
                         <span key={tag} className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-200/70 text-slate-500 font-medium truncate max-w-[92px]">{tag}</span>
@@ -970,7 +994,7 @@ export default function SessionList({
                   <span className="text-[11px] text-slate-400 font-medium shrink-0">{tasks.length}</span>
                 </button>
 
-                <div className={`overflow-hidden transition-all duration-250 ease-out ${isExpanded ? 'max-h-[600px] opacity-100' : 'max-h-0 opacity-0'}`}>
+                <div className={`transition-all duration-250 ease-out ${isExpanded ? 'max-h-[600px] opacity-100 overflow-visible' : 'max-h-0 opacity-0 overflow-hidden'}`}>
                   <div className="ml-9 mr-1.5 mt-0.5 mb-1 space-y-0.5 border-l-2 border-[#dee0e3] pl-3">
                     {tasks.map(task => (
                       <TaskRow
