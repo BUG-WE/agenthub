@@ -183,6 +183,7 @@ def serialize_message(message: Any) -> dict[str, Any]:
     artifact = message.artifact
     deployment = message.deployment
     attachments = getattr(message, "attachments", None) or []
+    reasoning = getattr(message, "reasoning", None) or ""
 
     return {
         "id": message.id,
@@ -195,4 +196,5 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "artifact": artifact,
         "deployment": deployment,
         "attachments": attachments,
+        "reasoning": reasoning,
     }

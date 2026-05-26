@@ -11,11 +11,45 @@ from ..adapters.openai_adapter import call_llm_stream
 from ..agents.registry import agent_meta_from_custom, get_agent, list_group_agents
 from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
-from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, parse_agent_output
+from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output
 
 
 class BroadcastManager(Protocol):
     async def broadcast_session(self, session_id: int, payload: dict[str, Any]) -> None: ...
+
+
+# Prefixes that strongly signal the model is in "implicit thinking" mode
+# (template pre-emitted `<think>`). When we see them at the start of a stream
+# we route every chunk into reasoning until `</think>` actually arrives.
+_IMPLICIT_THINKING_PREFIXES: tuple[str, ...] = (
+    "thinking process",
+    "<think>",
+    "let me think",
+    "let me analyze",
+    "let me first",
+    "first, let me",
+    "first, i",
+    "first i need",
+    "analysis:",
+    "analyzing",
+    "好的，让我",
+    "让我分析",
+    "让我先",
+    "首先，",
+    "思考：",
+    "思考过程",
+)
+
+
+def _looks_like_implicit_thinking(buffer: str) -> bool:
+    """Decide once at the start of a stream whether to treat all unmarked
+    text as in-progress reasoning. Returning True hides the body until a
+    `</think>` arrives; False keeps the original behaviour (show as content).
+    """
+    if "</think>" in buffer:
+        return True
+    stripped = buffer.lstrip().lower()
+    return any(stripped.startswith(prefix) for prefix in _IMPLICIT_THINKING_PREFIXES)
 
 
 @dataclass(slots=True)
@@ -141,21 +175,47 @@ class AgentDispatcher:
             task_status=None,
             artifact=None,
             deployment=None,
+            reasoning=None,
         )
         db_session.add(message)
         await db_session.flush()
         await self._broadcast(db_session, session.id, serialize_message(message))
 
+        # Accumulate raw text (including any <think>…</think> tags) and split
+        # it on every chunk so the broadcast only carries the user-visible part
+        # in `content` while reasoning streams into its own field.
+        #
+        # `implicit_mode` handles the Qwen3 / R1 case where the chat template
+        # pre-emits <think> on the server side and the model only outputs the
+        # closing tag. Without this, the user would see thinking content
+        # briefly flash in the main bubble before snapping into the panel
+        # when </think> finally arrives. We decide once on the early prefix.
+        raw_buffer = ""
+        implicit_mode: bool | None = None
         async for chunk in call_llm_stream(prompt_messages, model_name, agent_override=agent_meta):
-            state.content += chunk
-            message.content = state.content
+            raw_buffer += chunk
+
+            if implicit_mode is None and len(raw_buffer) >= 24:
+                implicit_mode = _looks_like_implicit_thinking(raw_buffer)
+
+            if implicit_mode and "</think>" not in raw_buffer and "<think>" not in raw_buffer:
+                # Pure mid-stream reasoning: route everything to the panel.
+                message.content = ""
+                message.reasoning = raw_buffer
+            else:
+                reasoning, visible, _ = extract_thinking(raw_buffer)
+                message.content = visible
+                message.reasoning = reasoning or None
+
+            state.content = raw_buffer  # full raw kept for final parse
             await db_session.flush()
             await self._broadcast(db_session, session.id, serialize_message(message))
 
-        parsed = parse_agent_output(state.content)
+        parsed = parse_agent_output(raw_buffer)
         message.content = parsed.content
         message.artifact = parsed.artifact
         message.deployment = parsed.deployment
+        message.reasoning = parsed.reasoning or None
 
         await self._touch_session(session, message.content)
         await db_session.flush()

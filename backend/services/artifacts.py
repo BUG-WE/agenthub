@@ -41,6 +41,60 @@ class ParsedAgentOutput:
     content: str
     artifact: dict[str, Any] | None
     deployment: dict[str, Any] | None
+    reasoning: str = ""  # chain-of-thought captured from <think>…</think> tags
+    thinking: bool = False  # True when an unclosed <think> is still mid-stream
+
+
+# Reasoning models (Qwen3, DeepSeek R1, etc.) wrap their chain-of-thought in
+# `<think>…</think>` tags. We strip those before showing the message body and
+# expose the inner text as a separate field the UI can render as a collapsible
+# "thinking" panel — same UX as Claude desktop / ChatGPT o1.
+_THINK_SPLIT_RE = re.compile(r"(<think>|</think>)")
+
+
+def extract_thinking(raw: str) -> tuple[str, str, bool]:
+    """Split text into (reasoning, visible_content, is_thinking_now).
+
+    Handles three flavours of reasoning-tag emission:
+
+    1. Standard pair:  ``<think>…</think>body``
+    2. Mid-stream:     ``<think>…still thinking`` (unclosed at the tail)
+    3. **Implicit open**: ``…</think>body`` — Qwen3 ``enable_thinking`` and
+       similar templates pre-emit ``<think>`` inside the chat template so the
+       model only outputs the closing tag when it switches to the answer. We
+       virtually prepend ``<think>`` at position 0 so the same split logic
+       applies.
+
+    Multiple pairs are concatenated. Visible fragments keep internal newlines.
+    """
+    text = raw or ""
+    if "<think>" not in text and "</think>" not in text:
+        return "", text, False
+
+    first_close = text.find("</think>")
+    first_open = text.find("<think>")
+    if first_close >= 0 and (first_open < 0 or first_close < first_open):
+        # Closing tag appears before any opening tag → implicit open at start.
+        text = "<think>" + text
+
+    parts = _THINK_SPLIT_RE.split(text)
+    inside = False
+    reasoning_parts: list[str] = []
+    visible_parts: list[str] = []
+    for part in parts:
+        if part == "<think>":
+            inside = True
+            continue
+        if part == "</think>":
+            inside = False
+            continue
+        if inside:
+            reasoning_parts.append(part)
+        else:
+            visible_parts.append(part)
+    reasoning = "\n\n".join(p.strip() for p in reasoning_parts if p.strip())
+    visible = "".join(visible_parts).strip()
+    return reasoning, visible, inside
 
 
 _FENCE_RE = re.compile(r"```(?P<header>[^\n`]*)\n(?P<body>.*?)```", re.DOTALL)
@@ -142,7 +196,8 @@ def _scan_balanced_braces(text: str, start: int) -> int:
 
 def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     """Split an agent response into visible text and inline artifact payloads."""
-    content = raw_content or ""
+    reasoning, visible, _ = extract_thinking(raw_content or "")
+    content = visible
     items: list[dict[str, Any]] = []
     deployments: list[dict[str, Any]] = []
     consumed: list[tuple[int, int]] = []
@@ -198,7 +253,12 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     if artifact and not cleaned:
         cleaned = "已生成可预览产物。"
 
-    return ParsedAgentOutput(content=cleaned, artifact=artifact, deployment=deployment)
+    return ParsedAgentOutput(
+        content=cleaned,
+        artifact=artifact,
+        deployment=deployment,
+        reasoning=reasoning,
+    )
 
 
 def _is_meaningful_artifact(item: dict[str, Any]) -> bool:

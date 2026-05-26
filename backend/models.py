@@ -48,6 +48,10 @@ class ChatMessage(Base):
     # the user attached when sending the message. Kept as JSON so we don't
     # need a join table for a feature most messages will not use.
     attachments: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    # Chain-of-thought captured from reasoning models (Qwen3 <think>, R1, etc.).
+    # Stored separately so the UI can render it as a collapsed panel without
+    # polluting the main message body or the LLM context that gets re-fed.
+    reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow, index=True)
 
     session: Mapped[ChatSession] = relationship(back_populates="messages")

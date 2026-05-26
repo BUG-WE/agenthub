@@ -452,10 +452,30 @@ class OpenAICompatibleAdapter(AgentAdapter):
                 max_tokens=2048,
                 temperature=0.7,
             )
+            # Track think-open state so we can bracket DeepSeek R1 / vLLM
+            # reasoning-parser output with `<think>…</think>`. Many newer
+            # OpenAI-compatible servers expose chain-of-thought via a separate
+            # `delta.reasoning_content` (sometimes `delta.reasoning`) field
+            # instead of `<think>` tags in the visible text — normalise both
+            # paths into the same in-text marker the parser already handles.
+            in_think = False
             async for chunk in response:
                 delta = chunk.choices[0].delta
-                if delta.content:
-                    yield delta.content
+                reasoning_part = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                text_part = delta.content
+
+                if reasoning_part:
+                    if not in_think:
+                        yield "<think>"
+                        in_think = True
+                    yield str(reasoning_part)
+                if text_part:
+                    if in_think:
+                        yield "</think>"
+                        in_think = False
+                    yield text_part
+            if in_think:
+                yield "</think>"
         except Exception as exc:
             yield f"[{name} {self.label} API 错误: {exc}]\n\n"
 
@@ -530,6 +550,14 @@ class AnthropicMessagesAdapter(AgentAdapter):
                         body = (await response.aread()).decode("utf-8", errors="replace")
                         yield f"[{name} Anthropic API 错误: HTTP {response.status_code} {body}]\n\n"
                         return
+                    # Anthropic extended thinking emits a separate content
+                    # block of type=thinking, streamed via `thinking_delta`
+                    # events. Track which kind of block is currently active so
+                    # we can bracket the reasoning with `<think>…</think>` and
+                    # let the rest of the pipeline treat it like any other
+                    # source of chain-of-thought.
+                    active_block_type: str | None = None
+                    in_think = False
                     async for line in response.aiter_lines():
                         if not line.startswith("data: "):
                             continue
@@ -537,10 +565,40 @@ class AnthropicMessagesAdapter(AgentAdapter):
                         if not data or data == "[DONE]":
                             continue
                         event = json.loads(data)
-                        if event.get("type") == "content_block_delta":
+                        etype = event.get("type")
+
+                        if etype == "content_block_start":
+                            active_block_type = (event.get("content_block") or {}).get("type")
+                            if active_block_type == "thinking" and not in_think:
+                                yield "<think>"
+                                in_think = True
+                            elif active_block_type != "thinking" and in_think:
+                                yield "</think>"
+                                in_think = False
+                            continue
+
+                        if etype == "content_block_delta":
                             delta = event.get("delta", {})
-                            if delta.get("type") == "text_delta" and delta.get("text"):
+                            dtype = delta.get("type")
+                            if dtype == "text_delta" and delta.get("text"):
+                                if in_think:
+                                    yield "</think>"
+                                    in_think = False
                                 yield str(delta["text"])
+                            elif dtype == "thinking_delta" and delta.get("thinking"):
+                                if not in_think:
+                                    yield "<think>"
+                                    in_think = True
+                                yield str(delta["thinking"])
+                            continue
+
+                        if etype == "content_block_stop" and in_think and active_block_type == "thinking":
+                            yield "</think>"
+                            in_think = False
+                            active_block_type = None
+                            continue
+                    if in_think:
+                        yield "</think>"
         except Exception as exc:
             yield f"[{name} Anthropic API 错误: {exc}]\n\n"
 

@@ -162,6 +162,7 @@ function normalizeMessage(message) {
     artifact: attachMessageIdToArtifact(message.artifact, message.id),
     deployment: attachMessageIdToDeployment(message.deployment, message.id),
     attachments: message.attachments || [],
+    reasoning: message.reasoning || '',
   }
 }
 

@@ -51,6 +51,8 @@ async def init_db() -> None:
             message_columns = {row[1] for row in existing_messages}
             if message_columns and "attachments" not in message_columns:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN attachments JSON"))
+            if message_columns and "reasoning" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN reasoning TEXT"))
 
 
 async def close_db() -> None:

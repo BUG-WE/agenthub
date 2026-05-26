@@ -2,6 +2,7 @@ import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, 
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import CopyButton from './CopyButton'
+import ReasoningPanel from './ReasoningPanel'
 
 function TaskStatusCard({ steps }) {
   if (!steps || steps.length === 0) return null
@@ -249,8 +250,10 @@ function AttachmentList({ attachments, isUser }) {
 }
 
 export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }) {
-  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments } = message
+  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning } = message
   const artifacts = artifactItems(artifact)
+  // Reasoning is mid-stream when we have think text but the visible body hasn't started yet.
+  const reasoningStreaming = !isUser && !content && Boolean(reasoning)
 
   return (
     <div className={`flex gap-2.5 px-5 py-1.5 ${isUser ? 'flex-row-reverse' : ''}`}>
@@ -264,7 +267,12 @@ export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }
 
       <div className={`max-w-[72%] space-y-2 flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
         {!isUser && (
-          <div className="text-[11px] font-medium text-slate-500 ml-1">{sender}</div>
+          <div className="ml-1 flex flex-col gap-1">
+            <div className="text-[11px] font-medium text-slate-500">{sender}</div>
+            {(reasoning || reasoningStreaming) && (
+              <ReasoningPanel reasoning={reasoning} streaming={reasoningStreaming} />
+            )}
+          </div>
         )}
 
         <AttachmentList attachments={attachments} isUser={isUser} />
