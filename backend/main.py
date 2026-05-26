@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from .database import AsyncSessionLocal, close_db, init_db  # noqa: E402
-from .routers import agents, chat, sessions  # noqa: E402
+from .routers import agents, chat, sessions, uploads  # noqa: E402
 from .services.settings import load_runtime_cli_commands  # noqa: E402
 
 
@@ -42,4 +42,5 @@ app.add_middleware(
 
 app.include_router(sessions.router, prefix="/api")
 app.include_router(agents.router, prefix="/api")
+app.include_router(uploads.router, prefix="/api")
 app.include_router(chat.router)

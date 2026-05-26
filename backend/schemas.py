@@ -27,11 +27,46 @@ class MessageArtifactUpdateRequest(BaseModel):
     artifact: dict[str, Any]
 
 
+class ApplyPatchRequest(BaseModel):
+    """Apply a diff artifact against a base artifact in the same session.
+
+    Either ``base_message_id`` (preferred — picks the artifact within that
+    message) or ``base_text`` (caller-provided override) must be supplied.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    base_message_id: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("base_message_id", "baseMessageId"),
+    )
+    base_artifact_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("base_artifact_id", "baseArtifactId"),
+    )
+    base_text: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("base_text", "baseText"),
+    )
+    target_filename: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("target_filename", "targetFilename"),
+    )
+
+
 class ChatInboundMessage(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     session_id: int | None = Field(default=None, validation_alias=AliasChoices("session_id", "sessionId"))
-    content: str = Field(min_length=1)
+    # Allow empty content when the user only attaches files/images.
+    content: str = Field(default="")
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_content_or_attachments(self) -> "ChatInboundMessage":
+        if not (self.content or "").strip() and not self.attachments:
+            raise ValueError("content or attachments required")
+        return self
 
 
 class AgentCreateRequest(BaseModel):
@@ -140,6 +175,7 @@ def serialize_agent(agent: Any) -> dict[str, Any]:
 def serialize_message(message: Any) -> dict[str, Any]:
     artifact = message.artifact
     deployment = message.deployment
+    attachments = getattr(message, "attachments", None) or []
 
     return {
         "id": message.id,
@@ -151,4 +187,5 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "task_status": message.task_status,
         "artifact": artifact,
         "deployment": deployment,
+        "attachments": attachments,
     }

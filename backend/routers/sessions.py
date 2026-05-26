@@ -9,7 +9,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db_session
 from ..models import ChatMessage, ChatSession
-from ..schemas import MessageArtifactUpdateRequest, SessionCreateRequest, SessionUpdateRequest, serialize_message, serialize_session
+from ..schemas import (
+    ApplyPatchRequest,
+    MessageArtifactUpdateRequest,
+    SessionCreateRequest,
+    SessionUpdateRequest,
+    avatar_for_sender,
+    serialize_message,
+    serialize_session,
+)
+from ..services.patches import (
+    apply_file_diff,
+    hunk_result_to_dict,
+    parse_unified_diff,
+)
 
 router = APIRouter()
 
@@ -106,6 +119,199 @@ async def update_message_artifact(
     await db_session.commit()
     await db_session.refresh(message)
     return serialize_message(message)
+
+
+def _iter_artifact_items(artifact: Any) -> list[dict[str, Any]]:
+    if not isinstance(artifact, dict):
+        return []
+    if artifact.get("type") == "collection" and isinstance(artifact.get("items"), list):
+        return [item for item in artifact["items"] if isinstance(item, dict)]
+    return [artifact]
+
+
+def _artifact_body(artifact: dict[str, Any]) -> str:
+    return str(artifact.get("code") or artifact.get("content") or "")
+
+
+def _pick_diff_artifact(message_artifact: Any) -> dict[str, Any] | None:
+    for item in _iter_artifact_items(message_artifact):
+        if item.get("type") == "diff":
+            return item
+    return None
+
+
+def _pick_base_artifact(
+    message_artifact: Any,
+    artifact_id: str | None,
+    filename_hint: str | None,
+) -> dict[str, Any] | None:
+    items = _iter_artifact_items(message_artifact)
+    # Explicit id wins.
+    if artifact_id:
+        for item in items:
+            if str(item.get("id", "")) == artifact_id:
+                return item
+    # Otherwise match by filename if we have a hint.
+    if filename_hint:
+        for item in items:
+            if item.get("type") in {"code", "file", "html"} and str(item.get("filename") or "") == filename_hint:
+                return item
+    # Fall back to the first non-diff artifact in the message.
+    for item in items:
+        if item.get("type") in {"code", "file", "html"}:
+            return item
+    return None
+
+
+async def _resolve_base_from_history(
+    db_session: AsyncSession,
+    session_id: int,
+    before_message_id: int,
+    target_filename: str | None,
+) -> tuple[dict[str, Any], "ChatMessage"] | None:
+    """Walk backwards through the session history to find a base artifact."""
+    stmt = (
+        select(ChatMessage)
+        .where(
+            ChatMessage.session_id == session_id,
+            ChatMessage.id < before_message_id,
+            ChatMessage.is_user.is_(False),
+        )
+        .order_by(ChatMessage.id.desc())
+    )
+    result = await db_session.execute(stmt)
+    for message in result.scalars().all():
+        candidate = _pick_base_artifact(message.artifact, None, target_filename)
+        if candidate is not None:
+            return candidate, message
+    return None
+
+
+@router.post("/messages/{message_id}/apply-patch")
+async def apply_patch_endpoint(
+    message_id: int,
+    data: ApplyPatchRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Apply the diff carried by ``message_id`` to a base artifact.
+
+    The base is looked up in this order:
+
+    1. ``base_text`` if provided (caller override).
+    2. ``base_message_id`` + ``base_artifact_id`` if provided.
+    3. The latest assistant message in the same session before ``message_id``
+       that carries a code/file/html artifact matching the diff's
+       ``+++ b/<filename>`` line.
+
+    A successful apply inserts a new assistant message into the session with
+    the patched artifact. A partial/failed apply does not insert anything; the
+    caller decides whether to retry with overrides or download the .rej.
+    """
+    diff_message = await db_session.get(ChatMessage, message_id)
+    if diff_message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Diff message not found")
+
+    diff_artifact = _pick_diff_artifact(diff_message.artifact)
+    if diff_artifact is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message does not carry a diff artifact")
+
+    diff_text = _artifact_body(diff_artifact)
+    parsed_files = parse_unified_diff(diff_text)
+    if not parsed_files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Diff payload could not be parsed")
+
+    file_diff = parsed_files[0]
+    target_filename = data.target_filename or file_diff.new_path or file_diff.old_path or None
+
+    # Resolve base text + provenance.
+    base_text: str | None = data.base_text
+    base_message: ChatMessage | None = None
+    base_artifact: dict[str, Any] | None = None
+
+    if base_text is None and data.base_message_id is not None:
+        base_message = await db_session.get(ChatMessage, data.base_message_id)
+        if base_message is None or base_message.session_id != diff_message.session_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="base_message_id is invalid for this session")
+        base_artifact = _pick_base_artifact(base_message.artifact, data.base_artifact_id, target_filename)
+        if base_artifact is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Specified base message has no applicable artifact")
+        base_text = _artifact_body(base_artifact)
+
+    if base_text is None:
+        resolved = await _resolve_base_from_history(
+            db_session,
+            diff_message.session_id,
+            message_id,
+            target_filename,
+        )
+        if resolved is None:
+            return {
+                "status": "no_base",
+                "message": "未在会话历史中找到可应用的基础文件",
+                "targetFilename": target_filename,
+                "successfulHunks": [],
+                "failedHunks": [],
+                "rejText": "",
+                "patchedMessageId": None,
+            }
+        base_artifact, base_message = resolved
+        base_text = _artifact_body(base_artifact)
+
+    result = apply_file_diff(base_text, file_diff)
+
+    response: dict[str, Any] = {
+        "status": "applied" if result.fully_applied else ("partial" if result.successful_hunks else "conflict"),
+        "targetFilename": target_filename,
+        "successfulHunks": [hunk_result_to_dict(h) for h in result.successful_hunks],
+        "failedHunks": [hunk_result_to_dict(h) for h in result.failed_hunks],
+        "rejText": result.rej_text,
+        "patchedText": result.patched_text,
+        "baseMessageId": base_message.id if base_message else None,
+        "baseArtifactId": (base_artifact or {}).get("id") if base_artifact else None,
+        "patchedMessageId": None,
+        "patchedArtifact": None,
+    }
+
+    if not result.fully_applied:
+        # Do not persist a partial patch; let the user retry or save the .rej.
+        return response
+
+    # Build a patched artifact (new code artifact, preserving filename + language)
+    base_artifact = base_artifact or {}
+    patched_artifact = {
+        "id": f"patched-{message_id}",
+        "type": base_artifact.get("type") or "code",
+        "title": f"{base_artifact.get('title') or target_filename or 'patched'} (patched)",
+        "filename": base_artifact.get("filename") or target_filename or "patched.txt",
+        "language": base_artifact.get("language") or "",
+        "code": result.patched_text,
+    }
+    if base_artifact.get("mimeType"):
+        patched_artifact["mimeType"] = base_artifact["mimeType"]
+
+    summary = (
+        f"已将 {len(result.successful_hunks)} 个 hunk 应用到 "
+        f"{patched_artifact['filename']}，生成新版本。"
+    )
+
+    patched_message = ChatMessage(
+        session_id=diff_message.session_id,
+        sender="AgentHub",
+        avatar=avatar_for_sender("AgentHub"),
+        content=summary,
+        is_user=False,
+        task_status=None,
+        artifact=patched_artifact,
+        deployment=None,
+    )
+    db_session.add(patched_message)
+    await db_session.commit()
+    await db_session.refresh(patched_message)
+
+    response["patchedMessageId"] = patched_message.id
+    response["patchedArtifact"] = patched_artifact
+    response["patchedMessage"] = serialize_message(patched_message)
+    return response
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)

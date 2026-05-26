@@ -1,6 +1,7 @@
 import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2 } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
+import CopyButton from './CopyButton'
 
 function TaskStatusCard({ steps }) {
   if (!steps || steps.length === 0) return null
@@ -129,6 +130,15 @@ function ArtifactCard({ artifact, onOpen }) {
           <Maximize2 size={12} />
           {artifactActionLabel(artifact.type)}
         </button>
+        {body && (
+          <CopyButton
+            text={body}
+            variant="compact"
+            label="复制"
+            title={artifact.type === 'diff' ? '复制 diff' : '复制代码'}
+            size={12}
+          />
+        )}
         {canDownload && (
           <button
             onClick={() => downloadArtifact(artifact)}
@@ -177,8 +187,69 @@ function DeploymentCard({ deployment, onOpen }) {
   )
 }
 
+function formatAttachmentSize(bytes) {
+  if (!bytes) return ''
+  if (bytes < 1024) return `${bytes}B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`
+}
+
+function AttachmentList({ attachments, isUser }) {
+  if (!attachments || attachments.length === 0) return null
+  const images = attachments.filter(a => a.kind === 'image' || (a.mime || '').startsWith('image/'))
+  const files = attachments.filter(a => !(a.kind === 'image' || (a.mime || '').startsWith('image/')))
+  const align = isUser ? 'items-end' : 'items-start'
+
+  return (
+    <div className={`flex flex-col gap-2 ${align}`}>
+      {images.length > 0 && (
+        <div className="flex flex-wrap gap-2 max-w-full">
+          {images.map(img => (
+            <a
+              key={img.id}
+              href={img.url}
+              target="_blank"
+              rel="noreferrer"
+              title={img.filename}
+              className="block rounded-xl overflow-hidden border border-[#dee0e3] bg-white shadow-sm hover:shadow-md transition-shadow"
+            >
+              <img
+                src={img.url}
+                alt={img.filename}
+                loading="lazy"
+                className="max-h-[240px] max-w-[320px] object-contain bg-slate-50"
+              />
+            </a>
+          ))}
+        </div>
+      )}
+      {files.map(f => (
+        <a
+          key={f.id}
+          href={f.url}
+          download={f.filename}
+          className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border max-w-[320px] transition-colors ${
+            isUser
+              ? 'bg-[#3370ff]/10 border-white/20 text-white hover:bg-[#3370ff]/20'
+              : 'bg-white border-[#dee0e3] text-slate-700 hover:bg-slate-50 shadow-sm'
+          }`}
+        >
+          <FileText size={16} className={isUser ? 'text-white/80 shrink-0' : 'text-slate-400 shrink-0'} />
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium truncate">{f.filename}</div>
+            <div className={`text-[10px] ${isUser ? 'text-white/70' : 'text-slate-400'}`}>
+              {formatAttachmentSize(f.size)}{f.mime ? ` · ${f.mime}` : ''}
+            </div>
+          </div>
+          <Download size={13} className={isUser ? 'text-white/70 shrink-0' : 'text-slate-400 shrink-0'} />
+        </a>
+      ))}
+    </div>
+  )
+}
+
 export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }) {
-  const { sender, avatar, content, isUser, taskStatus, artifact, deployment } = message
+  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments } = message
   const artifacts = artifactItems(artifact)
 
   return (
@@ -191,10 +262,12 @@ export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }
         <span className="leading-none">{avatar}</span>
       </div>
 
-      <div className={`max-w-[72%] space-y-2 ${isUser ? 'items-end' : 'items-start'}`}>
+      <div className={`max-w-[72%] space-y-2 flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
         {!isUser && (
           <div className="text-[11px] font-medium text-slate-500 ml-1">{sender}</div>
         )}
+
+        <AttachmentList attachments={attachments} isUser={isUser} />
 
         {content && (
           <div className={`px-3.5 py-2.5 text-[13px] leading-relaxed ${

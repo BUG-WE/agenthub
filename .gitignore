@@ -31,3 +31,6 @@ frontend/.vite/
 .idea/
 .DS_Store
 Thumbs.db
+
+# User-uploaded attachments (served via /api/uploads)
+uploads/

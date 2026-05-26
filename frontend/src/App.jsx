@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
+import { applyPatch, createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -95,6 +95,47 @@ function replaceArtifactItem(currentArtifact, updatedItem) {
   return stripArtifactClientFields(updatedItem)
 }
 
+function iterArtifactItems(artifact) {
+  if (!artifact) return []
+  if (artifact.type === 'collection' && Array.isArray(artifact.items)) return artifact.items
+  return [artifact]
+}
+
+/**
+ * Walk the session's history (older messages first relative to the diff) to
+ * find a code/file/html artifact that the diff would target. Match priority:
+ *   1. exact filename match against the diff's +++ b/<filename>
+ *   2. fallback to the most recent non-diff artifact
+ */
+function findApplyBase(messages, diffMessageId, targetFilename) {
+  const diffIndex = messages.findIndex(m => m.id === diffMessageId)
+  if (diffIndex < 0) return null
+  const candidates = messages.slice(0, diffIndex)
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const msg = candidates[i]
+    for (const item of iterArtifactItems(msg.artifact)) {
+      if (!item || item.type === 'diff') continue
+      if (targetFilename && (item.filename || '') === targetFilename) {
+        return { messageId: msg.id, artifact: item }
+      }
+    }
+  }
+  // Loose fallback: most recent non-diff artifact regardless of filename
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const msg = candidates[i]
+    for (const item of iterArtifactItems(msg.artifact)) {
+      if (!item || item.type === 'diff') continue
+      return { messageId: msg.id, artifact: item }
+    }
+  }
+  return null
+}
+
+function extractDiffTargetFilename(diffText) {
+  const match = /^\+\+\+ (?:b\/)?(.+?)(?:\s|$)/m.exec(diffText || '')
+  return match ? match[1].trim() : ''
+}
+
 function findArtifactForDeployment(messages, deployment) {
   const artifactId = deployment?.artifactId
   for (const message of messages) {
@@ -120,6 +161,7 @@ function normalizeMessage(message) {
     taskStatus: message.task_status?.steps || null,
     artifact: attachMessageIdToArtifact(message.artifact, message.id),
     deployment: attachMessageIdToDeployment(message.deployment, message.id),
+    attachments: message.attachments || [],
   }
 }
 
@@ -493,21 +535,99 @@ export default function App() {
   // The WS dispatch is fire-and-forget. Users can queue multiple prompts on
   // the active session without waiting for the previous one to finish, and
   // they can keep firing tasks on other sessions in parallel via the sidebar.
-  const handleSend = (text, targetSessionId) => {
+  const handleSend = (text, targetSessionId, attachments) => {
     const sessionId = targetSessionId || activeSessionId
     if (!sessionId) return
 
-    const sent = wsSend({
+    const payload = {
       session_id: sessionId,
-      content: text,
-    })
+      content: text || '',
+    }
+    if (attachments && attachments.length > 0) {
+      payload.attachments = attachments
+    }
+    const sent = wsSend(payload)
 
     if (sent) {
       updateSessionStatus(sessionId, 'processing')
     }
   }
 
-  const handleOpenArtifact = (artifact) => setDrawerArtifact(artifact)
+  // Stash per-diff-message apply results so a re-opened drawer still shows
+  // conflict markers from the last attempt.
+  const [patchResults, setPatchResults] = useState({})
+  const [patchPending, setPatchPending] = useState(false)
+  const [patchError, setPatchError] = useState(null)
+
+  const handleOpenArtifact = (artifact) => {
+    setPatchError(null)
+    setDrawerArtifact(artifact)
+  }
+
+  const handleApplyPatch = async (diffArtifact) => {
+    const messageId = diffArtifact?.messageId
+    if (!messageId) return
+
+    // Find which session owns this diff message, then pick the base artifact
+    // from that session's history.
+    let owningSessionId = null
+    let sessionMessages = []
+    for (const [sessionIdKey, list] of Object.entries(messagesBySession)) {
+      if (list.find(m => m.id === messageId)) {
+        owningSessionId = Number(sessionIdKey)
+        sessionMessages = list
+        break
+      }
+    }
+    if (owningSessionId === null) return
+
+    const targetFilename = extractDiffTargetFilename(diffArtifact.code || diffArtifact.content || '')
+    const base = findApplyBase(sessionMessages, messageId, targetFilename)
+
+    setPatchPending(true)
+    setPatchError(null)
+    try {
+      const payload = base
+        ? {
+            base_message_id: base.messageId,
+            base_artifact_id: base.artifact.id,
+            target_filename: targetFilename || base.artifact.filename || '',
+          }
+        : { target_filename: targetFilename || '' }
+      const result = await applyPatch(messageId, payload)
+
+      setPatchResults(prev => ({ ...prev, [messageId]: result }))
+
+      if (result.status === 'applied' && result.patchedMessage) {
+        // Append the newly inserted patched-artifact message to the cache so
+        // the user sees it immediately without waiting for a WS round-trip.
+        const normalized = normalizeMessage(result.patchedMessage)
+        setMessagesBySession(prev => {
+          const list = prev[owningSessionId] || []
+          if (list.find(m => m.id === normalized.id)) return prev
+          return { ...prev, [owningSessionId]: [...list, normalized] }
+        })
+        // Switch the drawer to show the freshly patched artifact.
+        if (normalized.artifact) {
+          const patched = iterArtifactItems(normalized.artifact)[0]
+          if (patched) {
+            setDrawerArtifact({ ...patched, messageId: normalized.id })
+          }
+        }
+      } else if (result.status === 'no_base') {
+        setPatchError(result.message || '未找到可应用的基础文件')
+      } else if (result.status === 'conflict' || result.status === 'partial') {
+        const failed = (result.failedHunks || []).length
+        const ok = (result.successfulHunks || []).length
+        setPatchError(`应用失败：${failed} 个 hunk 冲突${ok ? `，${ok} 个已成功` : ''}`)
+      }
+    } catch (err) {
+      console.error('apply patch failed:', err)
+      setPatchError(err.message || '应用 patch 失败')
+    } finally {
+      setPatchPending(false)
+    }
+  }
 
   const handleOpenPreview = (deployment) => {
     const artifact = findArtifactForDeployment(messages, deployment)
@@ -595,8 +715,38 @@ export default function App() {
           artifact={drawerArtifact}
           onClose={() => setDrawerArtifact(null)}
           onUpdate={handleUpdateArtifact}
+          applyContext={buildApplyContext(drawerArtifact, messagesBySession, patchResults, patchPending, patchError, handleApplyPatch)}
         />
       )}
     </div>
   )
+}
+
+function buildApplyContext(drawerArtifact, messagesBySession, patchResults, pending, error, onApply) {
+  if (!drawerArtifact || drawerArtifact.type !== 'diff') return null
+  const messageId = drawerArtifact.messageId
+  if (!messageId) return null
+
+  let sessionMessages = []
+  for (const list of Object.values(messagesBySession)) {
+    if (list.find(m => m.id === messageId)) {
+      sessionMessages = list
+      break
+    }
+  }
+
+  const targetFilename = extractDiffTargetFilename(drawerArtifact.code || drawerArtifact.content || '')
+  const base = findApplyBase(sessionMessages, messageId, targetFilename)
+  const last = patchResults[messageId]
+
+  return {
+    canApply: Boolean(base) && !pending,
+    hint: targetFilename || base?.artifact?.filename || '',
+    failedHunks: last?.failedHunks?.map(h => ({ file: h.file, header: h.header, reason: h.reason })) || null,
+    pending,
+    error,
+    rejText: last?.rejText || '',
+    status: last?.status || null,
+    onApply: () => onApply(drawerArtifact),
+  }
 }

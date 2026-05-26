@@ -47,10 +47,10 @@ async def init_db() -> None:
             settings_columns = {row[1] for row in existing_settings}
             if settings_columns and "updated_at" not in settings_columns:
                 await conn.execute(text("ALTER TABLE app_settings ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"))
-            existing_settings = await conn.execute(text("PRAGMA table_info(app_settings)"))
-            settings_columns = {row[1] for row in existing_settings}
-            if settings_columns and "updated_at" not in settings_columns:
-                await conn.execute(text("ALTER TABLE app_settings ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"))
+            existing_messages = await conn.execute(text("PRAGMA table_info(messages)"))
+            message_columns = {row[1] for row in existing_messages}
+            if message_columns and "attachments" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN attachments JSON"))
 
 
 async def close_db() -> None:

@@ -41,6 +41,30 @@ export async function deleteSession(sessionId) {
   if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`)
 }
 
+export async function uploadAttachment(file) {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch(`${API_BASE}/uploads`, { method: 'POST', body: form })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to upload: ${res.status}`)
+  }
+  return res.json()
+}
+
+export async function applyPatch(messageId, payload = {}) {
+  const res = await fetch(`${API_BASE}/messages/${messageId}/apply-patch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to apply patch: ${res.status}`)
+  }
+  return res.json()
+}
+
 export async function updateMessageArtifact(messageId, artifact) {
   const res = await fetch(`${API_BASE}/messages/${messageId}/artifact`, {
     method: 'PATCH',

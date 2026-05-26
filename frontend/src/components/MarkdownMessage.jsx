@@ -1,3 +1,5 @@
+import CopyButton from './CopyButton'
+
 function safeHref(value) {
   const href = String(value || '').trim()
   if (/^(https?:|mailto:)/i.test(href)) return href
@@ -154,12 +156,19 @@ export default function MarkdownMessage({ content, isUser = false }) {
       {blocks.map((block, index) => {
         if (block.type === 'code') {
           return (
-            <div key={index} className="overflow-hidden rounded-lg border border-black/10 bg-slate-950">
-              {block.language && (
-                <div className="border-b border-white/10 px-3 py-1 text-[10px] font-medium uppercase tracking-wide text-slate-400">
-                  {block.language}
-                </div>
-              )}
+            <div key={index} className="group relative overflow-hidden rounded-lg border border-black/10 bg-slate-950">
+              <div className="flex items-center justify-between border-b border-white/10 px-3 py-1">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                  {block.language || 'text'}
+                </span>
+                <CopyButton
+                  text={block.code}
+                  variant="pill"
+                  size={11}
+                  label="复制"
+                  className="!py-0.5 !text-[10px]"
+                />
+              </div>
               <pre className="overflow-x-auto p-3 text-[12px] leading-5 text-slate-100">
                 <code>{block.code}</code>
               </pre>

@@ -44,6 +44,10 @@ class ChatMessage(Base):
     task_status: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     artifact: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     deployment: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # List of {id, filename, mime, size, url, kind} entries for files/images
+    # the user attached when sending the message. Kept as JSON so we don't
+    # need a join table for a feature most messages will not use.
+    attachments: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow, index=True)
 
     session: Mapped[ChatSession] = relationship(back_populates="messages")

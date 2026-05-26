@@ -6,16 +6,34 @@ from dataclasses import dataclass
 from typing import Any
 
 
-ARTIFACT_SYSTEM_PROMPT = """AgentHub supports persistent chat context and inline artifacts.
-When you create or revise code, diffs, HTML previews, or files, include the artifact in a fenced block:
+ARTIFACT_SYSTEM_PROMPT = """AgentHub artifact protocol — read carefully.
+
+WHEN TO EMIT AN ARTIFACT
+Only when you are producing a deliverable file: source code, an HTML page, a
+unified diff, or a downloadable text file. Plain Q&A (descriptions,
+explanations, advice, image analysis) must be answered as normal text — do
+NOT wrap natural-language answers in an artifact block.
+
+HOW TO EMIT AN ARTIFACT
+Use a fenced code block whose info-string is `agenthub-artifact` with a JSON
+payload. Allowed `type` values: `code`, `diff`, `html`, `file`. Example:
 
 ```agenthub-artifact
 {"type":"html","title":"Preview","filename":"index.html","language":"html","code":"<!doctype html>..."}
 ```
 
-Allowed artifact types are code, diff, html, and file. For multiple artifacts, return
-{"artifacts":[...]}. Keep a short human-readable summary outside the artifact block. When the
-history contains AgentHub artifact context, treat it as the current working version for follow-up edits."""
+For multiple artifacts use `{"artifacts":[...]}` inside the same fence. Keep a
+short human-readable summary OUTSIDE the fence so the user sees context.
+
+WHAT THE `[AgentHub artifact context]` MARKER MEANS
+The system may inject a block beginning with `[AgentHub artifact context]`
+followed by JSON into the conversation history. That is READ-ONLY context for
+you — it represents the current working version of a previously generated
+artifact. Treat it as authoritative when the user asks for follow-up edits.
+NEVER emit this marker yourself in your reply — it is system-only syntax.
+
+Default: answer in plain text. Only reach for an artifact when the user
+clearly wants a file or runnable code."""
 
 
 @dataclass(slots=True)
@@ -27,6 +45,100 @@ class ParsedAgentOutput:
 
 _FENCE_RE = re.compile(r"```(?P<header>[^\n`]*)\n(?P<body>.*?)```", re.DOTALL)
 
+_LEAKED_MARKER = "[AgentHub artifact context]"
+
+
+def _find_leaked_context_blocks(content: str) -> list[tuple[int, int, str]]:
+    """Locate every echoed `[AgentHub artifact context]` block in ``content``.
+
+    Returns a list of ``(start, end, json_body)`` tuples. The end index is
+    exclusive — the slice ``content[start:end]`` covers the marker plus the
+    JSON payload (and any wrapping code fence). Brace-balanced scanning is
+    used so nested arrays/objects do not truncate the match early.
+    """
+    blocks: list[tuple[int, int, str]] = []
+    cursor = 0
+    while True:
+        marker_at = content.find(_LEAKED_MARKER, cursor)
+        if marker_at < 0:
+            break
+        scan = marker_at + len(_LEAKED_MARKER)
+        # Skip whitespace and an optional opening code fence.
+        while scan < len(content) and content[scan] in " \t\r\n":
+            scan += 1
+        fence_close = -1
+        if content.startswith("```", scan):
+            # Walk past the info string + newline to reach the JSON body.
+            newline = content.find("\n", scan + 3)
+            if newline < 0:
+                cursor = scan + 3
+                continue
+            scan = newline + 1
+            fence_close = content.find("```", scan)
+        # Find the opening brace of the JSON object.
+        brace_at = content.find("{", scan)
+        if brace_at < 0 or (fence_close >= 0 and brace_at > fence_close):
+            cursor = scan
+            continue
+        end_at = _scan_balanced_braces(content, brace_at)
+        if end_at < 0:
+            cursor = scan
+            continue
+        json_body = content[brace_at:end_at]
+        block_end = end_at
+        if fence_close >= end_at:
+            block_end = fence_close + 3
+        block_start = marker_at
+        # If the marker sits inside a wrapping code fence (` ```\n[AgentHub...]\n... ``` `),
+        # extend the start back so the opening fence disappears too — otherwise
+        # the user sees an empty fence in the cleaned message.
+        if fence_close < 0:
+            preceding = content[max(0, marker_at - 16):marker_at]
+            if "```" in preceding:
+                opening_fence_at = content.rfind("```", 0, marker_at)
+                # Verify the closing of the same wrap comes after the JSON.
+                closing_fence_at = content.find("```", end_at)
+                if opening_fence_at >= 0 and closing_fence_at >= 0:
+                    # Walk back over the newline separating fence and marker.
+                    block_start = opening_fence_at
+                    block_end = closing_fence_at + 3
+        blocks.append((block_start, block_end, json_body))
+        cursor = block_end
+    return blocks
+
+
+def _scan_balanced_braces(text: str, start: int) -> int:
+    """Return the index just past the matching ``}`` for the ``{`` at ``start``.
+
+    Respects JSON string literals (and escaped quotes inside them) so braces
+    appearing in string content do not confuse the balance counter. Returns
+    -1 if the braces are not balanced before EOF.
+    """
+    depth = 0
+    in_string = False
+    escape = False
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return -1
+
 
 def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     """Split an agent response into visible text and inline artifact payloads."""
@@ -34,6 +146,24 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     items: list[dict[str, Any]] = []
     deployments: list[dict[str, Any]] = []
     consumed: list[tuple[int, int]] = []
+
+    # Some LLMs echo `[AgentHub artifact context]` from the prompt back into
+    # their reply. Strip those blocks early; if the embedded JSON happens to be
+    # a valid artifact payload, salvage it before discarding.
+    for start, end, json_body in _find_leaked_context_blocks(content):
+        payload = _load_json_payload(json_body)
+        if payload is not None:
+            parsed_items, parsed_deployments = _artifacts_from_payload(payload)
+            for item in parsed_items:
+                # Only salvage artifacts that look genuinely deliverable —
+                # ignore "image_description.txt"-style wrappers around plain
+                # text, which the LLM should have just answered inline.
+                if _is_meaningful_artifact(item):
+                    item.setdefault("id", f"artifact-{len(items) + 1}")
+                    items.append(item)
+            for deployment in parsed_deployments:
+                deployments.append(deployment)
+        consumed.append((start, end))
 
     for match in _FENCE_RE.finditer(content):
         header = match.group("header").strip()
@@ -69,6 +199,30 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
         cleaned = "已生成可预览产物。"
 
     return ParsedAgentOutput(content=cleaned, artifact=artifact, deployment=deployment)
+
+
+def _is_meaningful_artifact(item: dict[str, Any]) -> bool:
+    """Filter out artifact wrappers that are really just plain text answers.
+
+    The LLM occasionally takes a Q&A answer and shoves it into a `file` artifact
+    with type=text. Those are noise — the answer should live in the message
+    body, not behind a download chip. Heuristic: a `file` whose language is
+    `text`/empty AND whose filename ends in `.txt` and whose content has no
+    obvious file structure is treated as a fake artifact.
+    """
+    if item.get("type") != "file":
+        return True
+    filename = str(item.get("filename") or "").lower()
+    language = str(item.get("language") or "").lower()
+    if language in {"", "text", "plain", "txt"} and (filename.endswith(".txt") or not filename):
+        body = str(item.get("content") or item.get("code") or "")
+        if not body.strip():
+            return False
+        # If it looks like a structured file (config / code / table), keep it.
+        if any(token in body for token in ("def ", "function ", "class ", "<html", "{\n", "import ")):
+            return True
+        return False
+    return True
 
 
 def artifact_context_for_prompt(artifact: dict[str, Any] | None, deployment: dict[str, Any] | None = None) -> str:

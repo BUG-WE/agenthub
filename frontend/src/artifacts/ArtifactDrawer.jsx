@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, FileCode2, FileText, Monitor, X } from 'lucide-react'
 import HtmlPreview from './HtmlPreview'
+import DiffPreview from './DiffPreview'
+import CopyButton from '../components/CopyButton'
 
 function artifactBody(artifact) {
   return artifact?.code || artifact?.content || ''
@@ -29,29 +31,7 @@ function downloadArtifact(artifact, body) {
   URL.revokeObjectURL(url)
 }
 
-function DiffPreview({ code }) {
-  return (
-    <div className="w-full h-full overflow-auto p-6 font-mono text-[12px] leading-6">
-      <div className="space-y-0.5">
-        {(code || '').split('\n').map((line, i) => {
-          let color = 'text-slate-600'
-          let bg = ''
-          if (line.startsWith('+')) { color = 'text-emerald-700'; bg = 'bg-emerald-50' }
-          if (line.startsWith('-')) { color = 'text-red-600'; bg = 'bg-red-50' }
-          if (line.startsWith('@@')) { color = 'text-blue-600'; bg = 'bg-blue-50' }
-          return (
-            <div key={i} className={`${bg} px-3 py-0.5 rounded font-mono`}>
-              <span className="text-slate-300 w-8 inline-block text-right mr-3 select-none">{i + 1}</span>
-              <span className={color}>{line || ' '}</span>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
-function PreviewPane({ artifact, code }) {
+function PreviewPane({ artifact, code, applyContext }) {
   if (artifact?.type === 'html') {
     return (
       <HtmlPreview
@@ -63,7 +43,21 @@ function PreviewPane({ artifact, code }) {
   }
 
   if (artifact?.type === 'diff') {
-    return <DiffPreview code={code} />
+    return (
+      <DiffPreview
+        code={code}
+        title={artifact.title}
+        filename={artifact.filename}
+        canApply={Boolean(applyContext?.canApply)}
+        applyHint={applyContext?.hint || ''}
+        failedHunks={applyContext?.failedHunks || null}
+        status={applyContext?.status || null}
+        pending={Boolean(applyContext?.pending)}
+        error={applyContext?.error || null}
+        rejText={applyContext?.rejText || ''}
+        onApply={applyContext?.onApply}
+      />
+    )
   }
 
   if (artifact?.type === 'file') {
@@ -102,7 +96,7 @@ function PreviewPane({ artifact, code }) {
   )
 }
 
-export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
+export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyContext }) {
   const [tab, setTab] = useState('preview')
   const [code, setCode] = useState(artifactBody(artifact))
   const codeRef = useRef(null)
@@ -171,7 +165,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
       <div className="flex-1 overflow-hidden">
         {tab === 'preview' ? (
           artifact?.type === 'html' ? (
-            <PreviewPane artifact={artifact} code={code} />
+            <PreviewPane artifact={artifact} code={code} applyContext={applyContext} />
           ) : (
             <div className="h-full flex flex-col p-4 bg-slate-50">
               <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
@@ -183,19 +177,26 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate }) {
                 </span>
               </div>
               <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 overflow-hidden">
-                <PreviewPane artifact={artifact} code={code} />
+                <PreviewPane artifact={artifact} code={code} applyContext={applyContext} />
               </div>
             </div>
           )
         ) : (
           <div className="h-full flex flex-col bg-slate-900">
             <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase">
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase shrink-0">
                 {artifactLabel(artifact?.type)}
               </span>
-              <span className="text-[12px] text-slate-400 font-mono truncate">
+              <span className="text-[12px] text-slate-400 font-mono truncate flex-1 min-w-0">
                 {artifact?.filename || artifact?.title || 'artifact.txt'}
               </span>
+              <CopyButton
+                text={code}
+                variant="pill"
+                size={11}
+                label="复制"
+                className="!py-0.5 !text-[10px] shrink-0"
+              />
             </div>
             <textarea
               ref={codeRef}

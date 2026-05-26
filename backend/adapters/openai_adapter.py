@@ -15,6 +15,11 @@ import httpx
 from openai import AsyncOpenAI
 
 from ..agents.registry import get_agent
+from ..services.multimodal import (
+    build_anthropic_user_content,
+    build_openai_user_content,
+    summarize_attachments_as_text,
+)
 from ..services.settings import get_runtime_cli_command
 
 VLLM_API_BASE = os.getenv("VLLM_API_BASE", "http://100.120.169.119:8000")
@@ -163,7 +168,7 @@ def _system_prompt_for(agent: Any) -> str:
     return f"你是 {name}，一个智能 AI 助手。请用中文回复。"
 
 
-def _build_openai_messages(history: list[dict[str, Any]], agent: Any) -> list[dict[str, str]]:
+def _build_openai_messages(history: list[dict[str, Any]], agent: Any) -> list[dict[str, Any]]:
     """Build OpenAI-style messages with a single leading system message.
 
     Some chat templates (Qwen3, certain Llama variants served via vLLM) accept
@@ -172,45 +177,89 @@ def _build_openai_messages(history: list[dict[str, Any]], agent: Any) -> list[di
     "System message must be at the beginning." We defensively collapse every
     system fragment we receive into one system block and strip any system
     messages that appear later in the conversation.
+
+    User turns with image attachments are emitted as multimodal content lists
+    (``[{type: text}, {type: image_url, image_url: {url: data:...}}]``) so
+    vision-capable models receive the bytes; non-vision models will ignore the
+    image blocks. Text-file attachments are inlined into the text block so
+    plain models still see the content.
     """
     system_parts: list[str] = []
     agent_prompt = _system_prompt_for(agent).strip()
     if agent_prompt:
         system_parts.append(agent_prompt)
 
-    conversation: list[dict[str, str]] = []
+    conversation: list[dict[str, Any]] = []
     for msg in history:
         role = str(msg.get("role", "user"))
-        content = str(msg.get("content", "")).strip()
-        if not content:
-            continue
-        if role == "system":
-            if content not in system_parts:
-                system_parts.append(content)
-            continue
-        if role in ("user", "assistant"):
-            conversation.append({"role": role, "content": content})
+        raw_content = msg.get("content", "")
+        content_str = str(raw_content) if raw_content is not None else ""
+        attachments = msg.get("attachments") or []
 
-    messages: list[dict[str, str]] = []
+        if role == "system":
+            stripped = content_str.strip()
+            if stripped and stripped not in system_parts:
+                system_parts.append(stripped)
+            continue
+
+        if role not in ("user", "assistant"):
+            continue
+
+        if role == "user" and attachments:
+            content = build_openai_user_content(content_str, attachments)
+            # Drop empty multimodal messages defensively.
+            if isinstance(content, list) and not content:
+                continue
+            if isinstance(content, str) and not content.strip():
+                # No image survived encoding and no text either — skip.
+                continue
+            conversation.append({"role": role, "content": content})
+            continue
+
+        text = content_str.strip()
+        if text:
+            conversation.append({"role": role, "content": text})
+
+    messages: list[dict[str, Any]] = []
     if system_parts:
         messages.append({"role": "system", "content": "\n\n".join(system_parts)})
     messages.extend(conversation)
     return messages
 
 
-def _build_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[str, str]]:
-    normalized: list[dict[str, str]] = []
+def _build_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build Anthropic Messages API content, supporting image attachments.
+
+    The Anthropic SDK accepts either a plain string ``content`` or a list of
+    content blocks (``text`` / ``image``). When a user turn has image
+    attachments we emit the block-list form; turns with only text stay as
+    strings to keep the payload compact.
+    """
+    normalized: list[dict[str, Any]] = []
     for msg in history:
         if msg.get("role") == "system":
             continue
         role = "assistant" if msg.get("role") == "assistant" else "user"
-        content = str(msg.get("content", "")).strip()
-        if not content:
-            continue
-        if normalized and normalized[-1]["role"] == role:
-            normalized[-1]["content"] = f"{normalized[-1]['content']}\n\n{content}"
-        else:
+        text = str(msg.get("content", "")).strip()
+        attachments = msg.get("attachments") or []
+
+        if role == "user" and attachments:
+            content = build_anthropic_user_content(text, attachments)
+            if isinstance(content, list) and not content:
+                continue
+            if isinstance(content, str) and not content:
+                continue
+            # Don't merge multimodal turns with neighbours — keep the block list intact.
             normalized.append({"role": role, "content": content})
+            continue
+
+        if not text:
+            continue
+        if normalized and normalized[-1]["role"] == role and isinstance(normalized[-1]["content"], str):
+            normalized[-1]["content"] = f"{normalized[-1]['content']}\n\n{text}"
+        else:
+            normalized.append({"role": role, "content": text})
+
     if not normalized:
         normalized.append({"role": "user", "content": "ping"})
     if normalized[0]["role"] != "user":
@@ -235,13 +284,25 @@ def _openai_base_url(api_base: str) -> str:
 
 
 def _history_to_prompt(messages: list[Any], agent: Any) -> str:
+    """Flatten history into a single text prompt for CLI-style providers.
+
+    CLI agents (Claude Code, Codex, Gemini CLI) accept a single prompt string
+    over stdin/argv. Attachments are summarised as metadata only — the spec
+    keeps local file-system access scoped to the desktop client (§2.6 P2), so
+    we deliberately do not leak server-side disk paths into the CLI prompt.
+    Users who need vision should pick a vision-capable OpenAI/Anthropic agent.
+    """
     lines = [f"系统角色：{_system_prompt_for(agent)}", ""]
     for message in messages:
         role = str(_attr(message, "role", "user"))
         content = str(_attr(message, "content", "")).strip()
-        if not content:
+        attachments = _attr(message, "attachments", []) or []
+        if not content and not attachments:
             continue
         label = "用户" if role == "user" else "助手"
+        if attachments and role == "user":
+            summary = summarize_attachments_as_text(attachments)
+            content = f"{content}\n\n{summary}".strip() if content else summary
         lines.append(f"{label}：{content}")
     return "\n".join(lines).strip()
 

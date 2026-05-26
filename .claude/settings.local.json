@@ -1,7 +1,20 @@
 {
   "permissions": {
     "allow": [
-      "Bash(npm run *)"
+      "Bash(npm run *)",
+      "Bash(backend/.venv/Scripts/python.exe -c ' *)",
+      "Bash(backend/.venv/Scripts/python.exe -c \"from backend.database import *; print\\([n for n in dir\\(\\) if not n.startswith\\('_'\\)]\\)\")",
+      "Bash(netstat -ano)",
+      "Bash(findstr \":3000\")",
+      "Bash(findstr \"LISTEN\")",
+      "Bash(tasklist /FI \"PID eq 208248\")",
+      "Bash(powershell -NoProfile -Command \"Get-Process -Id 208248 -ErrorAction SilentlyContinue | Select-Object Id, Name, StartTime | Format-List\")",
+      "Bash(powershell -NoProfile -Command \"Stop-Process -Id 208248 -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800; if \\(Get-Process -Id 208248 -ErrorAction SilentlyContinue\\) { 'still alive' } else { 'killed' }\")",
+      "PowerShell(try { \\(Invoke-WebRequest -Uri 'http://100.95.164.125:3000/' -UseBasicParsing -TimeoutSec 3\\).StatusCode } catch { 'ERR: ' + $_.Exception.Message })",
+      "Bash(findstr \":8000\")",
+      "PowerShell($p = Get-Process -Id 208448 -ErrorAction SilentlyContinue; if \\($p\\) { \"${\\($p.ProcessName\\)} PID=$\\($p.Id\\)\" } else { 'no proc' })",
+      "PowerShell(Get-Process -Id 208448)",
+      "Bash(backend/.venv/Scripts/python.exe)"
     ]
   }
 }

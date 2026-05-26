@@ -35,11 +35,16 @@ class AgentDispatcher:
         if session is None:
             raise LookupError(f"Session {session_id} was not found")
 
+        # Content may be empty when the user only attached files/images. In
+        # that case the most recent persisted user message still carries the
+        # attachments, so dispatch can proceed without text.
         user_content = content.strip()
         if not user_content:
-            raise ValueError("content cannot be empty")
+            latest = await self._latest_user_message(db_session, session_id)
+            if latest is None or not (latest.attachments or latest.content):
+                raise ValueError("content or attachments required")
 
-        await self._touch_session(session, user_content)
+        await self._touch_session(session, user_content or session.preview or "(attachment)")
         if getattr(session, "status", "active") == "archived":
             session.status = "active"
             session.archived_at = None
@@ -180,6 +185,16 @@ class AgentDispatcher:
         custom = result.scalar_one_or_none()
         return agent_meta_from_custom(custom) if custom is not None else None
 
+    async def _latest_user_message(self, db_session: AsyncSession, session_id: int) -> ChatMessage | None:
+        stmt = (
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id, ChatMessage.is_user.is_(True))
+            .order_by(ChatMessage.id.desc())
+            .limit(1)
+        )
+        result = await db_session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def _load_session_messages(self, db_session: AsyncSession, session_id: int) -> list[dict[str, Any]]:
         stmt = select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         result = await db_session.execute(stmt)
@@ -188,6 +203,9 @@ class AgentDispatcher:
                 "role": "user" if message.is_user else "assistant",
                 "content": content_with_artifact_context(message.content, message.artifact, message.deployment),
                 "sender": message.sender,
+                # Image/file descriptors flow through history so vision-capable
+                # adapters can turn them into multimodal content blocks.
+                "attachments": message.attachments or [],
             }
             for message in result.scalars().all()
         ]

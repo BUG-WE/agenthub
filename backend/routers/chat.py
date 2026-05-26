@@ -111,7 +111,11 @@ async def _send_error(websocket: WebSocket, message: str, *, session_id: int | N
         pass
 
 
-async def _persist_user_message(session_id: int, content: str) -> ChatSession | None:
+async def _persist_user_message(
+    session_id: int,
+    content: str,
+    attachments: list[dict[str, Any]] | None = None,
+) -> ChatSession | None:
     """Insert the user message and return the session row for downstream broadcast."""
     async with AsyncSessionLocal() as db_session:
         session = await db_session.get(ChatSession, session_id)
@@ -124,9 +128,15 @@ async def _persist_user_message(session_id: int, content: str) -> ChatSession | 
             avatar=avatar_for_sender("User"),
             content=content,
             is_user=True,
+            attachments=attachments or None,
         )
         db_session.add(user_message)
-        session.preview = content[:160]
+        # Preview text falls back to attachment summary when the user only sent files.
+        if content:
+            session.preview = content[:160]
+        elif attachments:
+            names = ", ".join(a.get("filename", "file") for a in attachments[:3])
+            session.preview = f"[附件] {names}"[:160]
         if getattr(session, "status", "active") == "archived":
             session.status = "active"
             session.archived_at = None
@@ -224,24 +234,31 @@ async def websocket_endpoint(websocket: WebSocket, session_id: int | None = None
                 continue
 
             content = inbound.content.strip()
-            if not content:
-                await _send_error(websocket, "content cannot be empty", session_id=active_session_id)
+            attachments = inbound.attachments or []
+            if not content and not attachments:
+                await _send_error(websocket, "content or attachments required", session_id=active_session_id)
                 continue
 
             # Make sure this connection is subscribed before broadcast/dispatch.
             manager.subscribe(websocket, active_session_id)
 
-            session = await _persist_user_message(active_session_id, content)
+            session = await _persist_user_message(active_session_id, content, attachments)
             if session is None:
                 await _send_error(websocket, "Session not found", session_id=active_session_id)
                 continue
+
+            # The user message (with content + attachments) is already persisted.
+            # The dispatcher's `_build_prompt_messages` matches by content against
+            # the last user row, so passing the same raw `content` (even empty)
+            # avoids appending a duplicate synthetic user turn.
+            dispatch_content = content
 
             # Fire-and-forget: dispatcher runs concurrently in its own DB session.
             # The WS loop returns immediately to accept the next inbound message,
             # so users can interleave prompts across many sessions and queue
             # multiple tasks against the same session.
             task = asyncio.create_task(
-                _run_agent_task(active_session_id, content),
+                _run_agent_task(active_session_id, dispatch_content),
                 name=f"agent-task[session={active_session_id}]",
             )
             manager.track_task(connection_id, task)

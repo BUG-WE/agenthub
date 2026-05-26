@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Send, Bot, Users } from 'lucide-react'
 import MessageBubble from './MessageBubble'
+import AttachmentPicker, { uploadFilesAsAttachments } from './AttachmentPicker'
 
 function StatusBadge({ status }) {
   const map = {
@@ -34,16 +35,44 @@ function TypingSkeleton() {
 
 export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onOpenPreview, connected }) {
   const [input, setInput] = useState('')
+  const [attachments, setAttachments] = useState([])
   const bottomRef = useRef(null)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [session?.messages])
 
+  // Drop the pending attachment tray when the user switches sessions —
+  // otherwise we'd silently send last session's files to the next chat.
+  useEffect(() => {
+    setAttachments([])
+  }, [session?.id])
+
+  const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
+
   const handleSend = () => {
-    if (!input.trim() || !connected) return
-    onSend(input.trim())
+    if (!canSend) return
+    onSend(input.trim(), null, attachments)
     setInput('')
+    setAttachments([])
+  }
+
+  // Paste an image straight from clipboard (e.g. snipping tool) — feels native
+  // and saves the user a "save as → re-upload" round trip.
+  const handlePaste = async (e) => {
+    const items = e.clipboardData?.items
+    if (!items) return
+    const files = []
+    for (const it of items) {
+      if (it.kind === 'file') {
+        const f = it.getAsFile()
+        if (f) files.push(f)
+      }
+    }
+    if (files.length === 0) return
+    e.preventDefault()
+    const uploaded = await uploadFilesAsAttachments(files)
+    if (uploaded.length) setAttachments(prev => [...prev, ...uploaded])
   }
 
   if (!session) {
@@ -124,25 +153,33 @@ export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onO
 
       {/* ── Input bar ──────────────────────────────────────────────────────── */}
       <div className="px-4 py-3 bg-white border-t border-[#dee0e3] shrink-0">
-        <div className="flex items-center gap-2 bg-[#f5f6f7] rounded-xl px-3.5 py-2 border border-[#dee0e3] focus-within:border-[#3370ff] focus-within:ring-2 focus-within:ring-blue-100 transition-all">
-          <input
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
-            placeholder={connected ? '输入消息，Enter 发送...' : '正在连接后端...'}
-            className="flex-1 bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
+        <div className="bg-[#f5f6f7] rounded-xl px-3 py-2 border border-[#dee0e3] focus-within:border-[#3370ff] focus-within:ring-2 focus-within:ring-blue-100 transition-all">
+          <AttachmentPicker
+            attachments={attachments}
+            onChange={setAttachments}
+            disabled={!connected}
           />
-          <button
-            onClick={handleSend}
-            disabled={!input.trim() || !connected}
-            className={`p-1.5 rounded-lg transition-all shrink-0 ${
-              input.trim() && connected
-                ? 'bg-[#3370ff] text-white shadow-sm hover:bg-[#2860e1]'
-                : 'bg-slate-200 text-slate-400'
-            }`}
-          >
-            <Send size={15} />
-          </button>
+          <div className="flex items-center gap-2">
+            <input
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
+              onPaste={handlePaste}
+              placeholder={connected ? '输入消息或粘贴图片，Enter 发送...' : '正在连接后端...'}
+              className="flex-1 bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
+            />
+            <button
+              onClick={handleSend}
+              disabled={!canSend}
+              className={`p-1.5 rounded-lg transition-all shrink-0 ${
+                canSend
+                  ? 'bg-[#3370ff] text-white shadow-sm hover:bg-[#2860e1]'
+                  : 'bg-slate-200 text-slate-400'
+              }`}
+            >
+              <Send size={15} />
+            </button>
+          </div>
         </div>
       </div>
     </div>
