@@ -16,7 +16,10 @@
       "PowerShell(Get-Process -Id 208448)",
       "Bash(backend/.venv/Scripts/python.exe)",
       "Bash(Get-ChildItem -Path \"D:\\\\MyProject\\\\agenthub\" -Recurse -Depth 2 -Name)",
-      "Bash(Select-Object -First 50)"
+      "Bash(Select-Object -First 50)",
+      "Bash(codex --version)",
+      "Bash(codex exec *)",
+      "Bash(codex --help)"
     ]
   }
 }

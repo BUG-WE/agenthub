@@ -197,4 +197,5 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "deployment": deployment,
         "attachments": attachments,
         "reasoning": reasoning,
+        "created_at": _isoformat(getattr(message, "created_at", None)),
     }

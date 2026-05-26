@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
+import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { applyPatch, createAgent, createSession, deleteSession, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
+import { applyPatch, createAgent, createSession, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -190,6 +191,7 @@ export default function App() {
   const [agents, setAgents] = useState([])
   const [sessions, setSessions] = useState([])
   const [activeSessionId, setActiveSessionId] = useState(null)
+  const [activeAgentId, setActiveAgentId] = useState(null)
   // Per-session message cache so background sessions keep streaming while the
   // user is viewing another panel. Each entry is the rendered message list.
   const [messagesBySession, setMessagesBySession] = useState({})
@@ -198,6 +200,9 @@ export default function App() {
   const [drawerArtifact, setDrawerArtifact] = useState(null)
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
   const [runtimeAgentConfig, setRuntimeAgentConfig] = useState({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
+  const [dashboardByAgent, setDashboardByAgent] = useState({})
+  const [dashboardLoading, setDashboardLoading] = useState(false)
+  const [dashboardError, setDashboardError] = useState('')
 
   const messages = activeSessionId ? messagesBySession[activeSessionId] || [] : []
 
@@ -228,7 +233,12 @@ export default function App() {
         if (normalizedSessions.length > 0) {
           const first = normalizedSessions[0]
           setActiveSessionId(first.id)
+          setActiveAgentId(null)
           setExpandedAgentId(first.parent_agent_id)
+        } else if (normalizedAgents.length > 0) {
+          const firstAgent = normalizedAgents.find(agent => agent.name !== 'Orchestrator') || normalizedAgents[0]
+          setActiveAgentId(firstAgent.id)
+          setExpandedAgentId(firstAgent.id)
         }
       } catch (err) {
         console.error('Failed to load AgentHub data:', err)
@@ -287,6 +297,31 @@ export default function App() {
       cancelled = true
     }
   }, [activeSessionId])
+
+  const activeAgent = useMemo(
+    () => contactAgents.find(agent => agent.id === activeAgentId) || null,
+    [activeAgentId, contactAgents],
+  )
+
+  const loadAgentDashboard = useCallback(async (agent) => {
+    if (!agent) return
+    setDashboardLoading(true)
+    setDashboardError('')
+    try {
+      const data = await fetchAgentDashboard(agent.name)
+      setDashboardByAgent(prev => ({ ...prev, [agent.id]: data }))
+    } catch (err) {
+      console.error('Failed to load agent dashboard:', err)
+      setDashboardError(err.message || '加载联系人看板失败')
+    } finally {
+      setDashboardLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!activeAgent) return
+    loadAgentDashboard(activeAgent)
+  }, [activeAgent, loadAgentDashboard])
 
   const updateSessionStatus = useCallback((sessionId, status) => {
     setSessions(prev =>
@@ -355,14 +390,22 @@ export default function App() {
 
   const activeSession = useMemo(() => {
     const session = sessions.find(item => item.id === activeSessionId)
-    return session ? { ...session, messages } : null
-  }, [activeSessionId, messages, sessions])
+    return session && !activeAgentId ? { ...session, messages } : null
+  }, [activeAgentId, activeSessionId, messages, sessions])
 
   const handleSelectSession = (id) => {
     const session = sessions.find(item => item.id === id)
     setActiveSessionId(id)
+    setActiveAgentId(null)
     setDrawerArtifact(null)
     if (session) setExpandedAgentId(session.parent_agent_id)
+  }
+
+  const handleSelectAgent = (agentId) => {
+    setActiveAgentId(agentId)
+    setActiveSessionId(null)
+    setExpandedAgentId(agentId)
+    setDrawerArtifact(null)
   }
 
   const handleToggleAgent = (agentId) => {
@@ -382,6 +425,7 @@ export default function App() {
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId(normalized.parent_agent_id)
       setActiveSessionId(normalized.id)
+      setActiveAgentId(null)
       seedEmptyMessages(normalized.id)
     } catch (err) {
       console.error('Failed to create chat session:', err)
@@ -396,6 +440,7 @@ export default function App() {
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId(normalized.parent_agent_id)
       setActiveSessionId(normalized.id)
+      setActiveAgentId(null)
       seedEmptyMessages(normalized.id)
     } catch (err) {
       console.error('Failed to create task:', err)
@@ -412,6 +457,7 @@ export default function App() {
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId('orchestrator_group')
       setActiveSessionId(normalized.id)
+      setActiveAgentId(null)
       seedEmptyMessages(normalized.id)
     } catch (err) {
       console.error('Failed to create group chat:', err)
@@ -424,6 +470,8 @@ export default function App() {
       const normalized = normalizeAgent(created)
       setAgents(prev => [...prev, normalized])
       setExpandedAgentId(normalized.id)
+      setActiveAgentId(normalized.id)
+      setActiveSessionId(null)
     } catch (err) {
       console.error('Failed to add agent:', err)
       throw err
@@ -453,6 +501,7 @@ export default function App() {
         })),
       )
       setExpandedAgentId(current => (current === previous.id ? normalized.id : current))
+      setActiveAgentId(current => (current === previous.id ? normalized.id : current))
     }
     return normalized
   }
@@ -496,6 +545,7 @@ export default function App() {
   }
 
   const handleDeleteSession = async (sessionId) => {
+    const removed = sessions.find(session => session.id === sessionId)
     try {
       await deleteSession(sessionId)
       const next = sessions.filter(session => session.id !== sessionId)
@@ -509,7 +559,8 @@ export default function App() {
       if (activeSessionId === sessionId) {
         const replacement = next[0] || null
         setActiveSessionId(replacement?.id || null)
-        setExpandedAgentId(replacement?.parent_agent_id || 'bugwe')
+        setActiveAgentId(replacement ? null : removed?.parent_agent_id || activeAgentId)
+        setExpandedAgentId(replacement?.parent_agent_id || removed?.parent_agent_id || activeAgentId || 'bugwe')
         setDrawerArtifact(null)
       }
     } catch (err) {
@@ -686,8 +737,10 @@ export default function App() {
           agents={contactAgents}
           sessions={sessions}
           activeId={activeSessionId}
+          activeAgentId={activeAgentId}
           expandedAgentId={expandedAgentId}
         onToggleAgent={handleToggleAgent}
+        onSelectAgent={handleSelectAgent}
         onSelectSession={handleSelectSession}
         onCreateTask={handleCreateTask}
         onStartChat={handleStartChat}
@@ -703,14 +756,28 @@ export default function App() {
         onTogglePinSession={handleTogglePinSession}
         onDeleteSession={handleDeleteSession}
       />
-      <ChatPanel
-        session={activeSession}
-        agents={contactAgents}
-        onSend={handleSend}
-        onOpenArtifact={handleOpenArtifact}
-        onOpenPreview={handleOpenPreview}
-        connected={connected}
-      />
+      {activeAgent ? (
+        <AgentDashboard
+          agent={activeAgent}
+          stats={dashboardByAgent[activeAgent.id]}
+          loading={dashboardLoading}
+          error={dashboardError}
+          sessions={sessions}
+          onRefresh={() => loadAgentDashboard(activeAgent)}
+          onSelectSession={handleSelectSession}
+          onCreateTask={handleCreateTask}
+          connected={connected}
+        />
+      ) : (
+        <ChatPanel
+          session={activeSession}
+          agents={contactAgents}
+          onSend={handleSend}
+          onOpenArtifact={handleOpenArtifact}
+          onOpenPreview={handleOpenPreview}
+          connected={connected}
+        />
+      )}
       {drawerArtifact && (
         <ArtifactDrawer
           artifact={drawerArtifact}

@@ -81,6 +81,12 @@ export async function fetchAgents() {
   return res.json()
 }
 
+export async function fetchAgentDashboard(agentName) {
+  const res = await fetch(`${API_BASE}/agents/${encodeURIComponent(agentName)}/dashboard`)
+  if (!res.ok) throw new Error(`Failed to fetch agent dashboard: ${res.status}`)
+  return res.json()
+}
+
 export async function fetchCliInfo(provider) {
   const res = await fetch(`${API_BASE}/agents/cli-info/${encodeURIComponent(provider)}`)
   if (!res.ok) throw new Error(`Failed to fetch CLI info: ${res.status}`)

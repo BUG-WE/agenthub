@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -12,7 +13,7 @@ from ..adapters.openai_adapter import describe_cli_provider, test_agent_connecti
 from ..adapters.openai_adapter import test_agent_connection_config
 from ..agents.registry import agent_meta_from_custom, list_agents
 from ..database import get_db_session
-from ..models import CustomAgent
+from ..models import ChatMessage, ChatSession, CustomAgent
 from ..services.settings import get_runtime_cli_commands, save_runtime_cli_commands
 from ..schemas import AgentConnectionTestRequest, AgentCreateRequest, AgentUpdateRequest, serialize_agent
 
@@ -28,6 +29,27 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
     return cleaned[:8]
 
 
+def _estimate_tokens(*parts: str | None) -> int:
+    text = "".join(part or "" for part in parts)
+    if not text:
+        return 0
+    ascii_chars = sum(1 for char in text if ord(char) < 128)
+    non_ascii_chars = len(text) - ascii_chars
+    return max(1, round(ascii_chars / 4 + non_ascii_chars * 0.75))
+
+
+def _work_minutes_for_session(messages: list[ChatMessage]) -> int:
+    if len(messages) < 2:
+        return 0
+
+    total = 0.0
+    for previous, current in zip(messages, messages[1:]):
+        gap = (current.created_at - previous.created_at).total_seconds() / 60
+        if 0 < gap <= 30:
+            total += gap
+    return round(total)
+
+
 @router.get("/agents")
 async def get_agents(db_session: AsyncSession = Depends(get_db_session)) -> list[dict[str, Any]]:
     """Return all enabled agents with metadata for the @mention UI."""
@@ -35,6 +57,115 @@ async def get_agents(db_session: AsyncSession = Depends(get_db_session)) -> list
     result = await db_session.execute(stmt)
     custom_agents = [agent_meta_from_custom(agent) for agent in result.scalars().all()]
     return [serialize_agent(agent) for agent in [*list_agents(), *custom_agents]]
+
+
+@router.get("/agents/{agent_name}/dashboard")
+async def get_agent_dashboard(
+    agent_name: str,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Aggregate lightweight usage stats for one contact.
+
+    The app does not receive provider usage payloads yet, so token counts are
+    clearly reported as estimates based on message text and reasoning length.
+    """
+    now = datetime.utcnow()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    session_result = await db_session.execute(
+        select(ChatSession).order_by(ChatSession.last_active_at.desc(), ChatSession.created_at.desc())
+    )
+    sessions = [
+        session
+        for session in session_result.scalars().all()
+        if agent_name in (session.agents or [])
+    ]
+    session_ids = [session.id for session in sessions]
+
+    messages_by_session: dict[int, list[ChatMessage]] = {session.id: [] for session in sessions}
+    if session_ids:
+        message_result = await db_session.execute(
+            select(ChatMessage)
+            .where(ChatMessage.session_id.in_(session_ids))
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        )
+        for message in message_result.scalars().all():
+            messages_by_session.setdefault(message.session_id, []).append(message)
+
+    active_sessions = [session for session in sessions if session.status != "archived"]
+    archived_sessions = [session for session in sessions if session.status == "archived"]
+    today_sessions = [session for session in sessions if session.last_active_at >= today_start]
+    today_messages = [
+        message
+        for messages in messages_by_session.values()
+        for message in messages
+        if message.created_at >= today_start
+    ]
+    assistant_messages = [
+        message
+        for messages in messages_by_session.values()
+        for message in messages
+        if not message.is_user and message.sender == agent_name
+    ]
+    running_sessions = [
+        session
+        for session in active_sessions
+        if messages_by_session.get(session.id)
+        and not messages_by_session[session.id][-1].is_user
+        and not (messages_by_session[session.id][-1].content or "").strip()
+    ]
+
+    estimated_total_tokens = sum(
+        _estimate_tokens(message.content, message.reasoning)
+        for messages in messages_by_session.values()
+        for message in messages
+    )
+    estimated_today_tokens = sum(
+        _estimate_tokens(message.content, message.reasoning)
+        for message in today_messages
+    )
+    today_work_minutes = sum(
+        _work_minutes_for_session([message for message in messages if message.created_at >= today_start])
+        for messages in messages_by_session.values()
+    )
+    total_work_minutes = sum(_work_minutes_for_session(messages) for messages in messages_by_session.values())
+
+    def task_summary(session: ChatSession) -> dict[str, Any]:
+        messages = messages_by_session.get(session.id, [])
+        last_message = messages[-1] if messages else None
+        return {
+            "id": session.id,
+            "title": session.name,
+            "status": session.status,
+            "pinned": bool(session.pinned),
+            "preview": session.preview,
+            "last_active_at": session.last_active_at.isoformat(),
+            "message_count": len(messages),
+            "estimated_tokens": sum(_estimate_tokens(message.content, message.reasoning) for message in messages),
+            "last_sender": last_message.sender if last_message else "",
+        }
+
+    recent_tasks = [task_summary(session) for session in sessions[:8]]
+    running_tasks = [task_summary(session) for session in running_sessions[:3]]
+
+    return {
+        "agent": agent_name,
+        "generated_at": now.isoformat(),
+        "active_task_count": len(active_sessions),
+        "completed_task_count": len(archived_sessions),
+        "total_task_count": len(sessions),
+        "today_task_count": len(today_sessions),
+        "running_task_count": len(running_sessions),
+        "assistant_message_count": len(assistant_messages),
+        "message_count": sum(len(messages) for messages in messages_by_session.values()),
+        "estimated_total_tokens": estimated_total_tokens,
+        "estimated_today_tokens": estimated_today_tokens,
+        "today_work_minutes": today_work_minutes,
+        "total_work_minutes": total_work_minutes,
+        "recent_tasks": recent_tasks,
+        "running_tasks": running_tasks,
+        "token_source": "estimated",
+    }
 
 
 @router.get("/agents/runtime-config")
