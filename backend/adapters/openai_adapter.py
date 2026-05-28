@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -308,43 +309,83 @@ def _history_to_prompt(messages: list[Any], agent: Any) -> str:
 
 
 def _decode_output(data: bytes | None) -> str:
-    """Decode CLI output with encoding detection (UTF-8 first, then system locale)."""
+    """Decode CLI output that may mix UTF-8 agent text with local tool logs.
+
+    Codex itself emits UTF-8, but on Windows some process-management helpers
+    can write localized CP936/ANSI lines into the same stdout/stderr stream.
+    Decoding the whole buffer with the system locale turns the valid UTF-8
+    model answer into mojibake, so fall back per line instead.
+    """
     if not data:
         return ""
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         pass
+
+    encodings = ["utf-8"]
     try:
         import locale
         sys_enc = locale.getpreferredencoding(False)
         if sys_enc and sys_enc.lower() not in ("utf-8", "utf8"):
-            return data.decode(sys_enc, errors="replace")
+            encodings.append(sys_enc)
     except Exception:
         pass
-    return data.decode("utf-8", errors="replace")
+    if sys.platform == "win32":
+        encodings.extend(["mbcs", "gb18030"])
+
+    decoded: list[str] = []
+    for line in data.splitlines(keepends=True):
+        for encoding in encodings:
+            try:
+                decoded.append(line.decode(encoding))
+                break
+            except (LookupError, UnicodeDecodeError):
+                continue
+        else:
+            decoded.append(line.decode("utf-8", errors="replace"))
+    return "".join(decoded)
 
 
 def _clean_cli_output(text: str) -> str:
     """Strip Windows process-management noise from CLI output."""
     import re
     # Remove lines that are clearly process management: "成功: 已终止 PID ...", "SUCCESS: ..."
-    text = re.sub(r'^[成失或]*[：:]\s*[已终]*[止]*\s*PID\s*\d+.*$', '', text, flags=re.MULTILINE)
+    text = re.sub(
+        r'^\s*(?:成功|SUCCESS)\s*[:：]\s*(?:已终止\s*)?(?:PID\s+\d+|The process with PID\s+\d+).*$',
+        '',
+        text,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
     # Remove empty lines created by the above
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
 
-async def _run_cli(args: list[str], *, timeout: float = AGENT_CLI_TIMEOUT_SECONDS) -> tuple[int, str, str]:
+async def _run_cli(
+    args: list[str],
+    *,
+    timeout: float = AGENT_CLI_TIMEOUT_SECONDS,
+    input_text: str | None = None,
+) -> tuple[int, str, str]:
     import subprocess
 
     executable = shutil.which(args[0]) or args[0]
+    input_bytes = input_text.encode("utf-8") if input_text is not None else None
+    env = os.environ.copy()
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    if sys.platform != "win32":
+        env.setdefault("LC_ALL", "C.UTF-8")
+        env.setdefault("LANG", "C.UTF-8")
     try:
         process = await asyncio.create_subprocess_exec(
             executable,
             *args[1:],
+            stdin=asyncio.subprocess.PIPE if input_bytes is not None else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
     except (NotImplementedError, RuntimeError):
         loop = asyncio.get_running_loop()
@@ -354,7 +395,9 @@ async def _run_cli(args: list[str], *, timeout: float = AGENT_CLI_TIMEOUT_SECOND
                     None,
                     lambda: subprocess.run(
                         [executable, *args[1:]],
+                        input=input_bytes,
                         capture_output=True,
+                        env=env,
                         timeout=timeout,
                     ),
                 ),
@@ -377,7 +420,7 @@ async def _run_cli(args: list[str], *, timeout: float = AGENT_CLI_TIMEOUT_SECOND
         return 126, "", str(exc)
 
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        stdout, stderr = await asyncio.wait_for(process.communicate(input_bytes), timeout=timeout)
     except TimeoutError:
         process.kill()
         await process.wait()
@@ -681,8 +724,8 @@ class CodexCliAdapter(AgentAdapter):
             return
 
         prompt = _history_to_prompt(messages, agent)
-        args = [command, "exec", "--sandbox", CODEX_SANDBOX, "--skip-git-repo-check", prompt]
-        code, stdout, stderr = await _run_cli(args)
+        args = [command, "exec", "--sandbox", CODEX_SANDBOX, "--skip-git-repo-check", "-"]
+        code, stdout, stderr = await _run_cli(args, input_text=prompt)
         if code != 0:
             yield f"[Codex CLI 错误: {stderr or stdout or f'exit code {code}'}]\n\n"
             return

@@ -114,7 +114,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
   }
 
   return (
-    <div className="w-[560px] border-l border-[#dee0e3] flex flex-col bg-white shadow-2xl shrink-0 animate-slide-in">
+    <div className="flex h-full min-h-0 w-[560px] shrink-0 flex-col border-l border-[#dee0e3] bg-white shadow-2xl animate-slide-in">
       <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -162,12 +162,12 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
         </div>
       </div>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'preview' ? (
           artifact?.type === 'html' ? (
             <PreviewPane artifact={artifact} code={code} applyContext={applyContext} />
           ) : (
-            <div className="h-full flex flex-col p-4 bg-slate-50">
+            <div className="flex h-full min-h-0 flex-col bg-slate-50 p-4">
               <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
@@ -176,13 +176,13 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
                   {artifact?.filename || 'agenthub-artifact'}
                 </span>
               </div>
-              <div className="flex-1 bg-white rounded-b-xl border border-[#dee0e3] border-t-0 overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-hidden rounded-b-xl border border-t-0 border-[#dee0e3] bg-white">
                 <PreviewPane artifact={artifact} code={code} applyContext={applyContext} />
               </div>
             </div>
           )
         ) : (
-          <div className="h-full flex flex-col bg-slate-900">
+          <div className="flex h-full min-h-0 flex-col bg-slate-900">
             <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase shrink-0">
                 {artifactLabel(artifact?.type)}
