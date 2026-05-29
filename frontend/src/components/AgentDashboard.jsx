@@ -5,15 +5,22 @@ import {
   Bot,
   CheckCircle2,
   Clock3,
+  Edit3,
   Hash,
   Loader2,
   MessageSquareText,
+  MoreHorizontal,
   Pin,
+  PinOff,
   PlayCircle,
   RefreshCcw,
+  RotateCcw,
   Timer,
+  Trash2,
   Zap,
 } from 'lucide-react'
+import { useState } from 'react'
+import AgentEditorModal from './AgentEditorModal'
 
 function formatNumber(value) {
   return new Intl.NumberFormat('zh-CN').format(Number(value || 0))
@@ -47,19 +54,133 @@ function getTaskStatus(task, localTask) {
   return 'active'
 }
 
-function TaskStatusPill({ status }) {
+function TaskStatusDot({ status }) {
   const map = {
-    processing: { label: '执行中', className: 'bg-amber-50 text-amber-700', dot: 'bg-amber-400 animate-pulse' },
-    failed: { label: '失败', className: 'bg-red-50 text-red-600', dot: 'bg-red-500' },
-    archived: { label: '已完成', className: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-500' },
-    active: { label: '待处理', className: 'bg-slate-100 text-slate-500', dot: 'bg-slate-300' },
+    processing: { label: '执行中', dot: 'bg-amber-400 animate-pulse' },
+    failed: { label: '失败', dot: 'bg-red-500' },
+    archived: { label: '已完成', dot: 'bg-emerald-500' },
+    active: { label: '空闲', dot: 'bg-slate-300' },
   }
   const item = map[status] || map.active
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ${item.className}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${item.dot}`} />
-      {item.label}
-    </span>
+    <span
+      className={`mt-1 h-2 w-2 shrink-0 rounded-full ${item.dot}`}
+      title={item.label}
+      aria-label={item.label}
+    />
+  )
+}
+
+function TaskActionsMenu({ task, onRename, onArchive, onRestore, onTogglePin, onDelete, onClose }) {
+  const isArchived = task.status === 'archived'
+
+  return (
+    <div className="absolute right-0 top-8 z-20 w-40 rounded-lg border border-[#dee0e3] bg-white py-1 shadow-xl">
+      <button
+        onClick={() => {
+          onRename(task.id, task.title || task.name || '')
+          onClose()
+        }}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 transition-colors hover:bg-slate-50"
+      >
+        <Edit3 size={13} />
+        <span>重命名</span>
+      </button>
+      <button
+        onClick={() => {
+          onTogglePin(task.id)
+          onClose()
+        }}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 transition-colors hover:bg-slate-50"
+      >
+        {task.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+        <span>{task.pinned ? '取消置顶' : '置顶'}</span>
+      </button>
+      <button
+        onClick={() => {
+          isArchived ? onRestore(task.id) : onArchive(task.id)
+          onClose()
+        }}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 transition-colors hover:bg-slate-50"
+      >
+        {isArchived ? <RotateCcw size={13} /> : <Archive size={13} />}
+        <span>{isArchived ? '恢复任务' : '归档任务'}</span>
+      </button>
+      <button
+        onClick={() => {
+          if (window.confirm(`确定删除「${task.title || task.name}」吗？该操作会同时删除消息记录。`)) {
+            onDelete(task.id)
+            onClose()
+          }
+        }}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-red-500 transition-colors hover:bg-red-50"
+      >
+        <Trash2 size={13} />
+        <span>删除</span>
+      </button>
+    </div>
+  )
+}
+
+function ManagedTaskCard({
+  task,
+  variant = 'default',
+  children,
+  onSelectSession,
+  onRename,
+  onArchive,
+  onRestore,
+  onTogglePin,
+  onDelete,
+}) {
+  const [showActions, setShowActions] = useState(false)
+  const className = variant === 'running'
+    ? 'border-amber-100 bg-amber-50/60 hover:border-amber-200 hover:bg-amber-50'
+    : 'border-[#dee0e3] bg-white hover:border-[#3370ff] hover:bg-[#fbfdff]'
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelectSession(task.id)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onSelectSession(task.id)
+        }
+      }}
+      className={`group relative w-full border px-4 py-3 text-left transition-colors ${className}`}
+    >
+      {children}
+      <div className="absolute right-2 top-2">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            setShowActions(prev => !prev)
+          }}
+          className={`rounded-md p-1 text-slate-400 opacity-0 transition-all hover:bg-white hover:text-[#3370ff] group-hover:opacity-100 ${
+            showActions ? 'bg-white text-[#3370ff] opacity-100' : ''
+          }`}
+          title="任务操作"
+        >
+          <MoreHorizontal size={14} />
+        </button>
+        {showActions && (
+          <div onClick={event => event.stopPropagation()}>
+            <TaskActionsMenu
+              task={task}
+              onRename={onRename}
+              onArchive={onArchive}
+              onRestore={onRestore}
+              onTogglePin={onTogglePin}
+              onDelete={onDelete}
+              onClose={() => setShowActions(false)}
+            />
+          </div>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -97,11 +218,24 @@ export default function AgentDashboard({
   onRefresh,
   onSelectSession,
   onCreateTask,
+  onUpdateAgent,
+  onDeleteAgent,
+  onRenameSession,
+  onArchiveSession,
+  onRestoreSession,
+  onTogglePinSession,
+  onDeleteSession,
   connected,
 }) {
+  const [showEditor, setShowEditor] = useState(false)
   if (!agent) return null
 
   const localTasks = sessions.filter(session => session.parent_agent_id === agent.id)
+  const groupChatCount = sessions.filter(session =>
+    session.type === 'group' &&
+    ((session.agents || []).includes(agent.name) || (session.group_agents || []).includes(agent.id)),
+  ).length
+  const groupCount = (agent.tags || []).length
   const localTaskById = new Map(localTasks.map(task => [task.id, task]))
   const mergeLocalTask = (task) => ({ ...task, ...(localTaskById.get(task.id) || {}) })
   const runningLocalTasks = localTasks.filter(task => task.task_status === 'processing')
@@ -147,6 +281,13 @@ export default function AgentDashboard({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              onClick={() => setShowEditor(true)}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#dee0e3] bg-white px-3 text-[13px] font-medium text-slate-600 transition-colors hover:border-[#3370ff] hover:text-[#3370ff]"
+            >
+              <Edit3 size={14} />
+              编辑
+            </button>
             <button
               onClick={onRefresh}
               disabled={loading}
@@ -247,12 +388,17 @@ export default function AgentDashboard({
                   {recentTasks.map(task => {
                     const status = getTaskStatus(task, localTaskById.get(task.id))
                     return (
-                      <button
+                      <ManagedTaskCard
                         key={task.id}
-                        onClick={() => onSelectSession(task.id)}
-                        className="w-full border border-[#dee0e3] bg-white px-4 py-3 text-left transition-colors hover:border-[#3370ff] hover:bg-[#fbfdff]"
+                        task={task}
+                        onSelectSession={onSelectSession}
+                        onRename={onRenameSession}
+                        onArchive={onArchiveSession}
+                        onRestore={onRestoreSession}
+                        onTogglePin={onTogglePinSession}
+                        onDelete={onDeleteSession}
                       >
-                        <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start justify-between gap-8">
                           <div className="min-w-0">
                             <div className="flex min-w-0 items-center gap-1.5">
                               {task.pinned && <Pin size={12} className="shrink-0 text-[#3370ff]" />}
@@ -260,14 +406,14 @@ export default function AgentDashboard({
                             </div>
                             <div className="mt-1 line-clamp-1 text-[12px] text-slate-400">{task.preview || '暂无最近摘要'}</div>
                           </div>
-                          <TaskStatusPill status={status} />
+                          <TaskStatusDot status={status} />
                         </div>
                         <div className="mt-2 flex items-center gap-3 text-[11px] text-slate-400">
                           <span>{formatRelativeTime(task.last_active_at || task.created_at)}</span>
                           <span>{formatNumber(task.message_count || 0)} 条消息</span>
                           <span>{formatNumber(task.estimated_tokens || 0)} token</span>
                         </div>
-                      </button>
+                      </ManagedTaskCard>
                     )
                   })}
                 </div>
@@ -288,17 +434,23 @@ export default function AgentDashboard({
             ) : (
               <div className="space-y-2">
                 {runningTasks.map(task => (
-                  <button
+                  <ManagedTaskCard
                     key={task.id}
-                    onClick={() => onSelectSession(task.id)}
-                    className="w-full border border-amber-100 bg-amber-50/60 px-4 py-3 text-left transition-colors hover:border-amber-200 hover:bg-amber-50"
+                    task={task}
+                    variant="running"
+                    onSelectSession={onSelectSession}
+                    onRename={onRenameSession}
+                    onArchive={onArchiveSession}
+                    onRestore={onRestoreSession}
+                    onTogglePin={onTogglePinSession}
+                    onDelete={onDeleteSession}
                   >
-                    <div className="flex items-center gap-2 text-[13px] font-medium text-slate-700">
+                    <div className="flex items-center gap-2 pr-8 text-[13px] font-medium text-slate-700">
                       <Loader2 size={14} className="shrink-0 animate-spin text-amber-500" />
                       <span className="truncate">{task.title || task.name}</span>
                     </div>
                     <div className="mt-1 line-clamp-2 text-[12px] text-slate-500">{task.preview || '正在等待 Agent 输出...'}</div>
-                  </button>
+                  </ManagedTaskCard>
                 ))}
               </div>
             )}
@@ -315,8 +467,16 @@ export default function AgentDashboard({
                   <span className="truncate text-slate-700">{agent.model || '默认'}</span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span>标签</span>
+                  <span>分组</span>
                   <span className="truncate text-slate-700">{(agent.tags || []).slice(0, 3).join(' / ') || '未设置'}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span>群聊</span>
+                  <span className="truncate text-slate-700">{formatNumber(groupChatCount)} 个</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span>分组数</span>
+                  <span className="truncate text-slate-700">{formatNumber(groupCount)} 个</span>
                 </div>
               </div>
               {agent.description && (
@@ -328,6 +488,16 @@ export default function AgentDashboard({
           </aside>
         </div>
       </div>
+
+      {showEditor && (
+        <AgentEditorModal
+          agent={agent}
+          sessions={sessions}
+          onUpdateAgent={onUpdateAgent}
+          onDeleteAgent={onDeleteAgent}
+          onClose={() => setShowEditor(false)}
+        />
+      )}
     </div>
   )
 }

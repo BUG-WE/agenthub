@@ -88,10 +88,16 @@ async def update_session(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    if data.status is None and data.pinned is None:
+    if data.name is None and data.status is None and data.pinned is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No session updates provided")
 
     now = datetime.utcnow()
+    if data.name is not None:
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session name cannot be empty")
+        session.name = name
+        session.last_active_at = now
     if data.status is not None:
         session.status = data.status
         session.archived_at = now if data.status == "archived" else None

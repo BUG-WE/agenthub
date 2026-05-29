@@ -252,7 +252,7 @@ function AttachmentList({ attachments, isUser }) {
 export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }) {
   const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning } = message
   const artifacts = artifactItems(artifact)
-  // Reasoning is mid-stream when we have think text but the visible body hasn't started yet.
+  // Reasoning is mid-stream when we have think text but the visible body has not started yet.
   const reasoningStreaming = !isUser && !content && Boolean(reasoning)
 
   return (

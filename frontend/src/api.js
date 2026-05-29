@@ -158,3 +158,13 @@ export async function updateAgent(agentName, updates) {
   }
   return res.json()
 }
+
+export async function deleteAgent(agentName) {
+  const res = await fetch(`${API_BASE}/agents/${encodeURIComponent(agentName)}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to delete agent: ${res.status}`)
+  }
+}

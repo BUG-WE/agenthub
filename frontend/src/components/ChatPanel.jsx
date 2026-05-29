@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
-import { Send, Bot, Users } from 'lucide-react'
+import { Send, Bot, RefreshCcw, Users, WifiOff } from 'lucide-react'
 import MessageBubble from './MessageBubble'
 import AttachmentPicker, { uploadFilesAsAttachments } from './AttachmentPicker'
 
-function StatusBadge({ status }) {
+function StatusDot({ status }) {
   const map = {
-    processing: { dot: 'bg-amber-400 animate-pulse', text: 'text-amber-600 bg-amber-50', label: '处理中' },
-    success: { dot: 'bg-emerald-500', text: 'text-emerald-600 bg-emerald-50', label: '已完成' },
-    failed: { dot: 'bg-red-500', text: 'text-red-600 bg-red-50', label: '失败' },
-    idle: { dot: 'bg-slate-300', text: 'text-slate-500 bg-slate-100', label: '待处理' },
+    processing: { dot: 'bg-amber-400 animate-pulse', label: '处理中' },
+    success: { dot: 'bg-emerald-500', label: '已完成' },
+    failed: { dot: 'bg-red-500', label: '失败' },
+    idle: { dot: 'bg-slate-300', label: '空闲' },
   }
   const s = map[status] || map.idle
   return (
-    <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-md ${s.text}`}>
-      <span className={`inline-block w-1.5 h-1.5 rounded-full ${s.dot}`} />
-      {s.label}
-    </span>
+    <span
+      className={`inline-block w-2 h-2 rounded-full ${s.dot}`}
+      title={s.label}
+      aria-label={s.label}
+    />
   )
 }
 
@@ -33,7 +34,7 @@ function TypingSkeleton() {
   )
 }
 
-export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onOpenPreview, connected }) {
+export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onOpenPreview, connected, onReconnect }) {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState([])
   const bottomRef = useRef(null)
@@ -106,7 +107,7 @@ export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onO
             <div className="flex items-center gap-2">
               {isGroup && <Users size={16} className="text-[#3370ff] shrink-0" />}
               <h2 className="text-[15px] font-semibold text-slate-800 truncate">{session.title}</h2>
-              <StatusBadge status={session.task_status} />
+              <StatusDot status={session.task_status} />
             </div>
             <div className="text-[12px] text-slate-400 mt-0.5 flex items-center gap-1.5">
               <span className={`inline-block w-1.5 h-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-red-400'}`} />
@@ -130,6 +131,22 @@ export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onO
           </div>
         </div>
       </div>
+
+      {!connected && (
+        <div className="flex items-center justify-between gap-3 border-b border-amber-100 bg-amber-50 px-5 py-2 text-[12px] text-amber-700">
+          <div className="flex min-w-0 items-center gap-2">
+            <WifiOff size={14} className="shrink-0" />
+            <span className="truncate">连接已断开，正在自动重连；恢复前暂时无法发送新消息。</span>
+          </div>
+          <button
+            onClick={onReconnect}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 font-medium text-amber-700 transition-colors hover:bg-amber-100"
+          >
+            <RefreshCcw size={12} />
+            重新连接
+          </button>
+        </div>
+      )}
 
       {/* ── Messages ───────────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-y-auto py-4 space-y-1">

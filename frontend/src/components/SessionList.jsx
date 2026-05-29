@@ -26,19 +26,42 @@ import {
 
 function StatusDot({ status }) {
   const base = 'inline-block w-2 h-2 rounded-full shrink-0'
+  const labels = {
+    processing: '处理中',
+    success: '已完成',
+    failed: '失败',
+    idle: '空闲',
+  }
+  const title = labels[status] || labels.idle
   switch (status) {
-    case 'processing': return <span className={`${base} bg-amber-400 animate-pulse`} />
-    case 'success': return <span className={`${base} bg-emerald-500`} />
-    case 'failed': return <span className={`${base} bg-red-500`} />
-    default: return <span className={`${base} bg-slate-300`} />
+    case 'processing': return <span className={`${base} bg-amber-400 animate-pulse`} title={title} aria-label={title} />
+    case 'success': return <span className={`${base} bg-emerald-500`} title={title} aria-label={title} />
+    case 'failed': return <span className={`${base} bg-red-500`} title={title} aria-label={title} />
+    default: return <span className={`${base} bg-slate-300`} title={title} aria-label={title} />
   }
 }
 
-function TaskActionsMenu({ task, onArchive, onRestore, onTogglePin, onDelete, onClose }) {
+function formatUnreadCount(value) {
+  const count = Number(value || 0)
+  if (count <= 0) return ''
+  return count > 99 ? '99+' : String(count)
+}
+
+function TaskActionsMenu({ task, onRename, onArchive, onRestore, onTogglePin, onDelete, onClose }) {
   const isArchived = task.status === 'archived'
 
   return (
     <div className="absolute right-1 top-8 z-30 w-40 rounded-lg border border-[#dee0e3] bg-white shadow-xl py-1">
+      <button
+        onClick={() => {
+          onRename(task.id, task.title || task.name || '')
+          onClose()
+        }}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] text-slate-600 hover:bg-slate-50 transition-colors"
+      >
+        <Edit3 size={13} />
+        <span>重命名</span>
+      </button>
       <button
         onClick={() => {
           onTogglePin(task.id)
@@ -75,7 +98,7 @@ function TaskActionsMenu({ task, onArchive, onRestore, onTogglePin, onDelete, on
   )
 }
 
-function TaskRow({ task, activeId, icon, onSelect, onArchive, onRestore, onTogglePin, onDelete }) {
+function TaskRow({ task, activeId, icon, onSelect, onRename, onArchive, onRestore, onTogglePin, onDelete }) {
   const [showActions, setShowActions] = useState(false)
   const isActive = activeId === task.id
 
@@ -111,6 +134,7 @@ function TaskRow({ task, activeId, icon, onSelect, onArchive, onRestore, onToggl
       {showActions && (
         <TaskActionsMenu
           task={task}
+          onRename={onRename}
           onArchive={onArchive}
           onRestore={onRestore}
           onTogglePin={onTogglePin}
@@ -814,6 +838,7 @@ export default function SessionList({
   onTestAgentConnection,
   onTestSavedAgentConnection,
   onUpdateAgent,
+  onRenameSession,
   onArchiveSession,
   onRestoreSession,
   onTogglePinSession,
@@ -844,7 +869,7 @@ export default function SessionList({
       session.title,
       session.name,
       session.preview,
-      session.status === 'archived' ? '归档 已完成 archived completed' : '待处理 active',
+      session.status === 'archived' ? '归档 已完成 archived completed' : '空闲 active',
       agent?.name,
       agent?.model,
       ...(agent?.tags || []),
@@ -926,13 +951,16 @@ export default function SessionList({
 
         <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
           {agents.map(agent => {
-            const tasks = sortedSessions
+            const allAgentTasks = sortedSessions
               .filter(session => session.parent_agent_id === agent.id)
+            const tasks = allAgentTasks
               .filter(session => sessionMatchesSearch(session, agent))
             if (!agentMatchesSearch(agent, tasks)) return null
             const isExpanded = expandedAgentId === agent.id
             const hasActive = tasks.some(task => task.id === activeId)
             const isAgentActive = activeAgentId === agent.id
+            const unreadCount = allAgentTasks.reduce((sum, task) => sum + Number(task.unread || 0), 0)
+            const unreadLabel = formatUnreadCount(unreadCount)
 
             return (
               <div key={agent.id}>
@@ -979,9 +1007,14 @@ export default function SessionList({
                         setDetailAgentId(agent.id)
                       }
                     }}
-                    className="text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center hover:border-[#3370ff] hover:shadow-sm transition-all"
+                    className="relative text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center hover:border-[#3370ff] hover:shadow-sm transition-all"
                   >
                     {agent.emoji}
+                    {unreadLabel && (
+                      <span className="absolute -right-1 -top-1 min-w-[15px] h-[15px] rounded-full bg-red-500 px-1 text-center text-[9px] font-semibold leading-[15px] text-white ring-2 ring-[#f5f6f7]">
+                        {unreadLabel}
+                      </span>
+                    )}
                   </span>
                   <div className="flex-1 min-w-0">
                     <div className={`text-[13px] font-medium truncate ${isAgentActive ? 'text-[#3370ff]' : 'text-slate-700'}`}>{agent.name}</div>
@@ -1003,6 +1036,7 @@ export default function SessionList({
                         activeId={activeId}
                         icon={isActive => <Hash size={12} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
                         onSelect={onSelectSession}
+                        onRename={onRenameSession}
                         onArchive={onArchiveSession}
                         onRestore={onRestoreSession}
                         onTogglePin={onTogglePinSession}
@@ -1037,6 +1071,7 @@ export default function SessionList({
                 activeId={activeId}
                 icon={isActive => <Users size={14} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
                 onSelect={onSelectSession}
+                onRename={onRenameSession}
                 onArchive={onArchiveSession}
                 onRestore={onRestoreSession}
                 onTogglePin={onTogglePinSession}
@@ -1047,10 +1082,11 @@ export default function SessionList({
         </div>
 
         <div className="px-4 py-2.5 border-t border-[#dee0e3] bg-white/50">
-          <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            <StatusDot status="processing" /><span>处理中</span>
-            <StatusDot status="success" /><span>已完成</span>
-            <StatusDot status="idle" /><span>待处理</span>
+          <div className="flex items-center justify-center gap-3 text-[11px] text-slate-400">
+            <StatusDot status="processing" />
+            <StatusDot status="success" />
+            <StatusDot status="failed" />
+            <StatusDot status="idle" />
           </div>
         </div>
       </div>

@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters.openai_adapter import describe_cli_provider, test_agent_connection as run_agent_connection_test
 from ..adapters.openai_adapter import test_agent_connection_config
-from ..agents.registry import agent_meta_from_custom, list_agents
+from ..agents.registry import AgentMeta, agent_meta_from_custom, list_agents
 from ..database import get_db_session
-from ..models import ChatMessage, ChatSession, CustomAgent
+from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
 from ..services.settings import get_runtime_cli_commands, save_runtime_cli_commands
 from ..schemas import AgentConnectionTestRequest, AgentCreateRequest, AgentUpdateRequest, serialize_agent
 
 router = APIRouter()
+
+AGENT_OVERRIDES_KEY = "agent_overrides"
 
 
 def _clean_tags(tags: list[str] | None) -> list[str]:
@@ -27,6 +30,39 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
         if value and value not in cleaned:
             cleaned.append(value[:32])
     return cleaned[:8]
+
+
+async def _load_agent_overrides(db_session: AsyncSession) -> dict[str, dict[str, Any]]:
+    setting = await db_session.get(AppSetting, AGENT_OVERRIDES_KEY)
+    value = dict(getattr(setting, "value", None) or {})
+    return {str(key): dict(item or {}) for key, item in value.items()}
+
+
+async def _save_agent_overrides(db_session: AsyncSession, overrides: dict[str, dict[str, Any]]) -> None:
+    setting = await db_session.get(AppSetting, AGENT_OVERRIDES_KEY)
+    if setting is None:
+        setting = AppSetting(key=AGENT_OVERRIDES_KEY, value={})
+        db_session.add(setting)
+    setting.value = overrides
+    setting.updated_at = datetime.utcnow()
+    await db_session.commit()
+
+
+def _apply_agent_override(agent: AgentMeta, override: dict[str, Any] | None) -> AgentMeta:
+    if not override:
+        return agent
+    updates: dict[str, Any] = {}
+    if "avatar" in override:
+        updates["avatar"] = str(override.get("avatar") or agent.avatar)
+    if "description" in override:
+        updates["description"] = str(override.get("description") or "")
+    if "tags" in override:
+        updates["tags"] = _clean_tags(list(override.get("tags") or []))
+    if "model" in override:
+        updates["model"] = str(override.get("model") or "")
+    if "system_prompt" in override:
+        updates["system_prompt"] = str(override.get("system_prompt") or "")
+    return replace(agent, **updates)
 
 
 def _estimate_tokens(*parts: str | None) -> int:
@@ -53,10 +89,16 @@ def _work_minutes_for_session(messages: list[ChatMessage]) -> int:
 @router.get("/agents")
 async def get_agents(db_session: AsyncSession = Depends(get_db_session)) -> list[dict[str, Any]]:
     """Return all enabled agents with metadata for the @mention UI."""
+    overrides = await _load_agent_overrides(db_session)
+    builtin_agents = [
+        _apply_agent_override(agent, overrides.get(agent.name))
+        for agent in list_agents()
+        if not overrides.get(agent.name, {}).get("hidden")
+    ]
     stmt = select(CustomAgent).where(CustomAgent.enabled.is_(True)).order_by(CustomAgent.created_at.asc(), CustomAgent.id.asc())
     result = await db_session.execute(stmt)
     custom_agents = [agent_meta_from_custom(agent) for agent in result.scalars().all()]
-    return [serialize_agent(agent) for agent in [*list_agents(), *custom_agents]]
+    return [serialize_agent(agent) for agent in [*builtin_agents, *custom_agents]]
 
 
 @router.get("/agents/{agent_name}/dashboard")
@@ -266,8 +308,28 @@ async def update_agent(
 ) -> dict[str, Any]:
     agent = await db_session.scalar(select(CustomAgent).where(CustomAgent.name == agent_name, CustomAgent.enabled.is_(True)))
     if agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Custom agent not found")
+        builtin = next((item for item in list_agents(enabled_only=False) if item.name == agent_name), None)
+        if builtin is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
+        overrides = await _load_agent_overrides(db_session)
+        override = dict(overrides.get(agent_name) or {})
+        if data.avatar is not None:
+            override["avatar"] = data.avatar.strip() or builtin.avatar
+        if data.description is not None:
+            override["description"] = data.description.strip()
+        if data.tags is not None:
+            override["tags"] = _clean_tags(data.tags)
+        if data.model is not None:
+            override["model"] = data.model.strip()
+        if data.system_prompt is not None:
+            override["system_prompt"] = data.system_prompt.strip()
+        override["hidden"] = False
+        overrides[agent_name] = override
+        await _save_agent_overrides(db_session, overrides)
+        return serialize_agent(_apply_agent_override(builtin, override))
+
+    previous_name = agent.name
     if data.name is not None:
         name = data.name.strip()
         if name in {item.name for item in list_agents(enabled_only=False)}:
@@ -294,6 +356,39 @@ async def update_agent(
     if data.system_prompt is not None:
         agent.system_prompt = data.system_prompt.strip()
 
+    if previous_name != agent.name:
+        session_result = await db_session.execute(select(ChatSession))
+        for session in session_result.scalars().all():
+            names = list(session.agents or [])
+            if previous_name in names:
+                session.agents = [agent.name if item == previous_name else item for item in names]
+
+        message_result = await db_session.execute(select(ChatMessage).where(ChatMessage.sender == previous_name))
+        for message in message_result.scalars().all():
+            message.sender = agent.name
+
     await db_session.commit()
     await db_session.refresh(agent)
     return serialize_agent(agent_meta_from_custom(agent))
+
+
+@router.delete("/agents/{agent_name}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_agent(
+    agent_name: str,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    agent = await db_session.scalar(select(CustomAgent).where(CustomAgent.name == agent_name, CustomAgent.enabled.is_(True)))
+    if agent is None:
+        builtin = next((item for item in list_agents(enabled_only=False) if item.name == agent_name), None)
+        if builtin is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+        overrides = await _load_agent_overrides(db_session)
+        override = dict(overrides.get(agent_name) or {})
+        override["hidden"] = True
+        overrides[agent_name] = override
+        await _save_agent_overrides(db_session, overrides)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    agent.enabled = False
+    await db_session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

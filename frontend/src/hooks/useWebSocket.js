@@ -120,5 +120,17 @@ export default function useWebSocket(sessionIds, onMessage) {
     return true
   }, [sendSubscribe])
 
-  return { send, connected }
+  const reconnect = useCallback(() => {
+    clearTimeout(reconnectTimer.current)
+    const ws = wsRef.current
+    if (ws && ws.readyState !== WebSocket.CLOSED) {
+      ws.onclose = null
+      ws.close()
+    }
+    wsRef.current = null
+    setConnected(false)
+    connect()
+  }, [connect])
+
+  return { send, connected, reconnect }
 }

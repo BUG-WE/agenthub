@@ -3,7 +3,7 @@ import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { applyPatch, createAgent, createSession, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
+import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -183,6 +183,7 @@ function normalizeSession(session) {
     pinned: Boolean(session.pinned),
     archived_at: session.archived_at || null,
     task_status: session.status === 'archived' ? 'success' : 'idle',
+    unread: Number(session.unread || 0),
     messages: [],
   }
 }
@@ -203,6 +204,8 @@ export default function App() {
   const [dashboardByAgent, setDashboardByAgent] = useState({})
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
+  const activeSessionIdRef = useRef(null)
+  const unreadMessageIdsRef = useRef(new Set())
 
   const messages = activeSessionId ? messagesBySession[activeSessionId] || [] : []
 
@@ -210,6 +213,10 @@ export default function App() {
     () => agents.filter(agent => agent.name !== 'Orchestrator'),
     [agents],
   )
+
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId
+  }, [activeSessionId])
 
   useEffect(() => {
     let cancelled = false
@@ -225,18 +232,25 @@ export default function App() {
 
         const normalizedAgents = agentData.map(normalizeAgent)
         const normalizedSessions = sessionData.map(normalizeSession)
+        const initialSessions = normalizedSessions.length
+          ? normalizedSessions.map(session =>
+              session.id === normalizedSessions[0].id ? { ...session, unread: 0 } : session,
+            )
+          : normalizedSessions
 
         setAgents(normalizedAgents)
-        setSessions(normalizedSessions)
+        setSessions(initialSessions)
         setRuntimeAgentConfig(runtimeConfig || { claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
 
         if (normalizedSessions.length > 0) {
           const first = normalizedSessions[0]
+          activeSessionIdRef.current = first.id
           setActiveSessionId(first.id)
           setActiveAgentId(null)
           setExpandedAgentId(first.parent_agent_id)
         } else if (normalizedAgents.length > 0) {
           const firstAgent = normalizedAgents.find(agent => agent.name !== 'Orchestrator') || normalizedAgents[0]
+          activeSessionIdRef.current = null
           setActiveAgentId(firstAgent.id)
           setExpandedAgentId(firstAgent.id)
         }
@@ -372,10 +386,30 @@ export default function App() {
     }
 
     if (data.content) {
+      const unreadKey = normalized.id === null || normalized.id === undefined ? null : `${sessionId}:${normalized.id}`
+      const isActiveSession = sessionId === activeSessionIdRef.current
+      const shouldIncrementUnread = Boolean(
+        unreadKey &&
+        !data.is_user &&
+        !isActiveSession &&
+        !unreadMessageIdsRef.current.has(unreadKey),
+      )
+      if (shouldIncrementUnread) {
+        unreadMessageIdsRef.current.add(unreadKey)
+      }
+
       setSessions(prev =>
         prev.map(session =>
           session.id === sessionId
-            ? { ...session, preview: data.content.slice(0, 160), status: 'active', archived_at: null }
+            ? {
+                ...session,
+                preview: data.content.slice(0, 160),
+                status: 'active',
+                archived_at: null,
+                unread: shouldIncrementUnread
+                  ? Number(session.unread || 0) + 1
+                  : (isActiveSession ? 0 : Number(session.unread || 0)),
+              }
             : session,
         ),
       )
@@ -386,7 +420,7 @@ export default function App() {
   // when the user has switched panels. The hook reconciles diffs against the
   // backend and re-subscribes after reconnects.
   const subscribedSessionIds = useMemo(() => sessions.map(s => s.id), [sessions])
-  const { send: wsSend, connected } = useWebSocket(subscribedSessionIds, handleWsMessage)
+  const { send: wsSend, connected, reconnect: reconnectWs } = useWebSocket(subscribedSessionIds, handleWsMessage)
 
   const activeSession = useMemo(() => {
     const session = sessions.find(item => item.id === activeSessionId)
@@ -395,13 +429,20 @@ export default function App() {
 
   const handleSelectSession = (id) => {
     const session = sessions.find(item => item.id === id)
+    activeSessionIdRef.current = id
     setActiveSessionId(id)
     setActiveAgentId(null)
     setDrawerArtifact(null)
+    setSessions(prev =>
+      prev.map(item =>
+        item.id === id ? { ...item, unread: 0 } : item,
+      ),
+    )
     if (session) setExpandedAgentId(session.parent_agent_id)
   }
 
   const handleSelectAgent = (agentId) => {
+    activeSessionIdRef.current = null
     setActiveAgentId(agentId)
     setActiveSessionId(null)
     setExpandedAgentId(agentId)
@@ -424,6 +465,7 @@ export default function App() {
       const normalized = normalizeSession(created)
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId(normalized.parent_agent_id)
+      activeSessionIdRef.current = normalized.id
       setActiveSessionId(normalized.id)
       setActiveAgentId(null)
       seedEmptyMessages(normalized.id)
@@ -439,6 +481,7 @@ export default function App() {
       const normalized = normalizeSession(created)
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId(normalized.parent_agent_id)
+      activeSessionIdRef.current = normalized.id
       setActiveSessionId(normalized.id)
       setActiveAgentId(null)
       seedEmptyMessages(normalized.id)
@@ -456,6 +499,7 @@ export default function App() {
       const normalized = normalizeSession(created)
       setSessions(prev => [normalized, ...prev])
       setExpandedAgentId('orchestrator_group')
+      activeSessionIdRef.current = normalized.id
       setActiveSessionId(normalized.id)
       setActiveAgentId(null)
       seedEmptyMessages(normalized.id)
@@ -470,6 +514,7 @@ export default function App() {
       const normalized = normalizeAgent(created)
       setAgents(prev => [...prev, normalized])
       setExpandedAgentId(normalized.id)
+      activeSessionIdRef.current = null
       setActiveAgentId(normalized.id)
       setActiveSessionId(null)
     } catch (err) {
@@ -506,10 +551,48 @@ export default function App() {
     return normalized
   }
 
+  const handleDeleteAgent = async (agentName) => {
+    const agent = agents.find(item => item.name === agentName)
+    if (!agent) return
+    await deleteAgent(agentName)
+    setAgents(prev => prev.filter(item => item.name !== agentName))
+    setDashboardByAgent(prev => {
+      const { [agent.id]: _removed, ...rest } = prev
+      return rest
+    })
+    if (activeAgentId === agent.id) {
+      const replacement = contactAgents.find(item => item.id !== agent.id) || null
+      activeSessionIdRef.current = null
+      setActiveAgentId(replacement?.id || null)
+      setExpandedAgentId(replacement?.id || 'bugwe')
+    }
+  }
+
   const handleUpdateRuntimeAgentConfig = async (updates) => {
     const next = await updateRuntimeAgentConfig(updates)
     setRuntimeAgentConfig(next)
     return next
+  }
+
+  const handleRenameSession = async (sessionId, currentTitle = '') => {
+    const title = window.prompt('重命名任务', currentTitle || '')
+    if (title === null) return
+    const trimmed = title.trim()
+    if (!trimmed || trimmed === currentTitle) return
+
+    try {
+      const updated = await updateSession(sessionId, { name: trimmed })
+      const normalized = normalizeSession(updated)
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId
+            ? { ...session, ...normalized, task_status: session.task_status, unread: Number(session.unread || 0) }
+            : session,
+        ),
+      )
+    } catch (err) {
+      console.error('Failed to rename session:', err)
+    }
   }
 
   const handleArchiveSession = async (sessionId) => {
@@ -519,7 +602,7 @@ export default function App() {
       setSessions(prev =>
         prev.map(session =>
           session.id === sessionId
-            ? { ...session, ...normalized, task_status: 'success' }
+            ? { ...session, ...normalized, task_status: 'success', unread: Number(session.unread || 0) }
             : session,
         ),
       )
@@ -535,7 +618,7 @@ export default function App() {
       setSessions(prev =>
         prev.map(session =>
           session.id === sessionId
-            ? { ...session, ...normalized, task_status: 'idle' }
+            ? { ...session, ...normalized, task_status: 'idle', unread: Number(session.unread || 0) }
             : session,
         ),
       )
@@ -558,6 +641,7 @@ export default function App() {
       fetchedRef.current.delete(sessionId)
       if (activeSessionId === sessionId) {
         const replacement = next[0] || null
+        activeSessionIdRef.current = replacement?.id || null
         setActiveSessionId(replacement?.id || null)
         setActiveAgentId(replacement ? null : removed?.parent_agent_id || activeAgentId)
         setExpandedAgentId(replacement?.parent_agent_id || removed?.parent_agent_id || activeAgentId || 'bugwe')
@@ -576,7 +660,9 @@ export default function App() {
       const normalized = normalizeSession(updated)
       setSessions(prev =>
         prev.map(session =>
-          session.id === sessionId ? { ...session, ...normalized, task_status: session.task_status } : session,
+          session.id === sessionId
+            ? { ...session, ...normalized, task_status: session.task_status, unread: Number(session.unread || 0) }
+            : session,
         ),
       )
     } catch (err) {
@@ -602,6 +688,11 @@ export default function App() {
 
     if (sent) {
       updateSessionStatus(sessionId, 'processing')
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId ? { ...session, unread: 0 } : session,
+        ),
+      )
     }
   }
 
@@ -751,6 +842,8 @@ export default function App() {
           onTestAgentConnection={handleTestAgentConnection}
           onTestSavedAgentConnection={handleTestSavedAgentConnection}
           onUpdateAgent={handleUpdateAgent}
+          onDeleteAgent={handleDeleteAgent}
+        onRenameSession={handleRenameSession}
         onArchiveSession={handleArchiveSession}
         onRestoreSession={handleRestoreSession}
         onTogglePinSession={handleTogglePinSession}
@@ -766,6 +859,13 @@ export default function App() {
           onRefresh={() => loadAgentDashboard(activeAgent)}
           onSelectSession={handleSelectSession}
           onCreateTask={handleCreateTask}
+          onUpdateAgent={handleUpdateAgent}
+          onDeleteAgent={handleDeleteAgent}
+          onRenameSession={handleRenameSession}
+          onArchiveSession={handleArchiveSession}
+          onRestoreSession={handleRestoreSession}
+          onTogglePinSession={handleTogglePinSession}
+          onDeleteSession={handleDeleteSession}
           connected={connected}
         />
       ) : (
@@ -776,6 +876,7 @@ export default function App() {
           onOpenArtifact={handleOpenArtifact}
           onOpenPreview={handleOpenPreview}
           connected={connected}
+          onReconnect={reconnectWs}
         />
       )}
       {drawerArtifact && (

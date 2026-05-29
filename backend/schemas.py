@@ -17,6 +17,12 @@ class SessionCreateRequest(BaseModel):
 class SessionUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
+    name: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("name", "title"),
+        min_length=1,
+        max_length=255,
+    )
     status: Literal["active", "archived"] | None = None
     pinned: bool | None = None
 
