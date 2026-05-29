@@ -111,7 +111,7 @@ AGENTS: list[AgentMeta] = [
         name="Orchestrator",
         avatar="\U0001F916",            # 🤖
         description="任务协调器 — 拆解复杂需求并调度 Agent 协作",
-        provider="vllm",                # Orchestrator also uses vLLM by default
+        provider="qwen",                # Orchestrator uses DashScope/Qwen by default
         system_prompt=(
             "你是 AgentHub 的任务协调器 (Orchestrator)。"
             "当收到用户的需求时，你需要：\n"
