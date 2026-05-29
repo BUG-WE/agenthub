@@ -344,11 +344,13 @@ def _artifacts_from_fence(header: str, body: str) -> tuple[list[dict[str, Any]],
 
     if language and language not in {"text", "txt", "plain"}:
         filename = _header_value(header, "filename") or _header_value(header, "file")
-        title = _header_value(header, "title") or filename or f"{language} snippet"
+        title = _header_value(header, "title")
+        if not filename and not title:
+            return [], []
         return [
             {
                 "type": "code",
-                "title": title,
+                "title": title or filename or f"{language} snippet",
                 "filename": filename or "",
                 "language": language,
                 "code": body,

@@ -286,6 +286,9 @@ export default function ChatPanel({
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState([])
   const [showGroupInfo, setShowGroupInfo] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState(null)
+  const [mentionActiveIndex, setMentionActiveIndex] = useState(0)
+  const inputRef = useRef(null)
   const bottomRef = useRef(null)
 
   useEffect(() => {
@@ -297,15 +300,41 @@ export default function ChatPanel({
   useEffect(() => {
     setAttachments([])
     setShowGroupInfo(false)
+    setMentionQuery(null)
+    setMentionActiveIndex(0)
   }, [session?.id])
 
   const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
+
+  const updateMentionState = (value) => {
+    if (!isGroup) {
+      setMentionQuery(null)
+      return
+    }
+    const caret = inputRef.current?.selectionStart ?? value.length
+    const beforeCaret = value.slice(0, caret)
+    const match = /(^|\s)@([^\s@]*)$/.exec(beforeCaret)
+    if (!match) {
+      setMentionQuery(null)
+      setMentionActiveIndex(0)
+      return
+    }
+    setMentionQuery(match[2] || '')
+    setMentionActiveIndex(0)
+  }
+
+  const handleInputChange = (event) => {
+    const value = event.target.value
+    setInput(value)
+    updateMentionState(value)
+  }
 
   const handleSend = () => {
     if (!canSend) return
     onSend(input.trim(), null, attachments)
     setInput('')
     setAttachments([])
+    setMentionQuery(null)
   }
 
   // Paste an image straight from clipboard (e.g. snipping tool) — feels native
@@ -344,6 +373,39 @@ export default function ChatPanel({
   const groupMembers = isGroup
     ? (session.group_agents || []).map(id => agents.find(a => a.id === id)).filter(Boolean)
     : []
+  const mentionAllOption = {
+    id: '__all__',
+    name: 'all',
+    emoji: '＠',
+    description: '通知所有群成员',
+    all: true,
+  }
+  const mentionOptions = isGroup && mentionQuery !== null
+    ? [mentionAllOption, ...groupMembers].filter(member => {
+        const query = mentionQuery.trim().toLowerCase()
+        if (!query) return true
+        return member.name.toLowerCase().includes(query) || (member.all && '全员'.includes(query))
+      }).slice(0, 6)
+    : []
+  const selectMention = (member) => {
+    const value = input
+    const caret = inputRef.current?.selectionStart ?? value.length
+    const beforeCaret = value.slice(0, caret)
+    const afterCaret = value.slice(caret)
+    const match = /(^|\s)@([^\s@]*)$/.exec(beforeCaret)
+    if (!match) return
+    const prefix = beforeCaret.slice(0, match.index) + match[1]
+    const mentionText = `@${member.name} `
+    const nextValue = `${prefix}${mentionText}${afterCaret}`
+    const nextCaret = (prefix + mentionText).length
+    setInput(nextValue)
+    setMentionQuery(null)
+    setMentionActiveIndex(0)
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.setSelectionRange(nextCaret, nextCaret)
+    })
+  }
   const updateGroupMembers = (memberNames) => {
     if (!onUpdateGroupMembers) return Promise.resolve(null)
     return onUpdateGroupMembers(session.id, memberNames)
@@ -450,14 +512,67 @@ export default function ChatPanel({
               disabled={!connected}
             />
             <div className="flex items-center gap-2">
-              <input
-                value={input}
-                onChange={e => setInput(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
-                onPaste={handlePaste}
-                placeholder={connected ? '输入消息或粘贴图片，Enter 发送...' : '正在连接后端...'}
-                className="flex-1 bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
-              />
+              <div className="relative flex-1 min-w-0">
+                {mentionOptions.length > 0 && (
+                  <div className="absolute bottom-full left-0 z-20 mb-2 w-[260px] overflow-hidden rounded-lg border border-[#dee0e3] bg-white py-1 shadow-xl">
+                    {mentionOptions.map((member, index) => (
+                      <button
+                        key={member.id}
+                        onMouseDown={event => {
+                          event.preventDefault()
+                          selectMention(member)
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors ${
+                          index === mentionActiveIndex ? 'bg-[#e4edff]' : 'hover:bg-[#f5f6f7]'
+                        }`}
+                      >
+                        <span className="w-7 h-7 rounded-lg border border-[#dee0e3] bg-white flex items-center justify-center text-[15px] shrink-0">
+                          {member.emoji}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-medium text-slate-700">@{member.name}</span>
+                          <span className="block truncate text-[10px] text-slate-400">
+                            {member.all ? member.description : member.custom ? member.model : (member.tags || []).join(' · ')}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <input
+                  ref={inputRef}
+                  value={input}
+                  onChange={handleInputChange}
+                  onKeyDown={event => {
+                    if (mentionOptions.length > 0) {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault()
+                        setMentionActiveIndex(index => (index + 1) % mentionOptions.length)
+                        return
+                      }
+                      if (event.key === 'ArrowUp') {
+                        event.preventDefault()
+                        setMentionActiveIndex(index => (index - 1 + mentionOptions.length) % mentionOptions.length)
+                        return
+                      }
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault()
+                        selectMention(mentionOptions[mentionActiveIndex] || mentionOptions[0])
+                        return
+                      }
+                      if (event.key === 'Escape') {
+                        setMentionQuery(null)
+                        return
+                      }
+                    }
+                    if (event.key === 'Enter' && !event.shiftKey) handleSend()
+                  }}
+                  onPaste={handlePaste}
+                  onSelect={event => updateMentionState(event.currentTarget.value)}
+                  placeholder={connected ? (isGroup ? '输入消息，@成员定向回复...' : '输入消息或粘贴图片，Enter 发送...') : '正在连接后端...'}
+                  className="w-full bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
+                />
+              </div>
               <button
                 onClick={handleSend}
                 disabled={!canSend}
