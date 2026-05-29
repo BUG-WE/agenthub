@@ -1,5 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
-import { Send, Bot, RefreshCcw, Users, WifiOff } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Bot,
+  Check,
+  Edit3,
+  Info,
+  Loader2,
+  Plus,
+  RefreshCcw,
+  Search,
+  Send,
+  Trash2,
+  Users,
+  WifiOff,
+  X,
+} from 'lucide-react'
 import MessageBubble from './MessageBubble'
 import AttachmentPicker, { uploadFilesAsAttachments } from './AttachmentPicker'
 
@@ -34,9 +48,244 @@ function TypingSkeleton() {
   )
 }
 
-export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onOpenPreview, connected, onReconnect }) {
+function GroupInfoDrawer({ session, agents, members, onClose, onRename, onUpdateMembers }) {
+  const [editingName, setEditingName] = useState(false)
+  const [nameDraft, setNameDraft] = useState(session.title || session.name || '')
+  const [showAddPanel, setShowAddPanel] = useState(false)
+  const [search, setSearch] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setNameDraft(session.title || session.name || '')
+    setEditingName(false)
+    setShowAddPanel(false)
+    setSearch('')
+    setError('')
+  }, [session.id, session.name, session.title])
+
+  const memberIds = useMemo(() => new Set(members.map(member => member.id)), [members])
+  const availableAgents = agents.filter(agent => !memberIds.has(agent.id))
+  const filteredAgents = availableAgents.filter(agent => {
+    const query = search.trim().toLowerCase()
+    if (!query) return true
+    return [
+      agent.name,
+      agent.model,
+      agent.description,
+      ...(agent.tags || []),
+    ].filter(Boolean).join(' ').toLowerCase().includes(query)
+  })
+
+  const persistMembers = async (nextMembers) => {
+    setSaving(true)
+    setError('')
+    try {
+      await onUpdateMembers(nextMembers.map(member => member.name))
+      setShowAddPanel(false)
+    } catch (err) {
+      setError(err.message || '更新群成员失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const addMember = (agent) => {
+    if (saving || memberIds.has(agent.id)) return
+    persistMembers([...members, agent])
+  }
+
+  const removeMember = (agent) => {
+    if (saving || members.length <= 1) return
+    if (!window.confirm(`将「${agent.name}」移出群聊？`)) return
+    persistMembers(members.filter(member => member.id !== agent.id))
+  }
+
+  const saveName = async () => {
+    const nextName = nameDraft.trim()
+    if (!nextName || nextName === (session.title || session.name)) {
+      setNameDraft(session.title || session.name || '')
+      setEditingName(false)
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await onRename(nextName)
+      setEditingName(false)
+    } catch (err) {
+      setError(err.message || '更新群名称失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <aside className="w-[340px] shrink-0 border-l border-[#dee0e3] bg-white flex flex-col">
+      <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Users size={17} className="text-[#3370ff]" />
+          <h3 className="text-[15px] font-semibold text-slate-800">群信息</h3>
+        </div>
+        <button
+          onClick={onClose}
+          className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
+          title="关闭"
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        <section className="px-5 py-5 border-b border-[#eef0f3]">
+          <div className="text-[12px] font-medium text-slate-400 mb-2">群名称</div>
+          {editingName ? (
+            <div className="flex items-center gap-2">
+              <input
+                value={nameDraft}
+                onChange={event => setNameDraft(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') saveName()
+                  if (event.key === 'Escape') {
+                    setNameDraft(session.title || session.name || '')
+                    setEditingName(false)
+                  }
+                }}
+                autoFocus
+                className="min-w-0 flex-1 rounded-lg border border-[#3370ff] bg-white px-3 py-2 text-[13px] text-slate-700 outline-none ring-2 ring-blue-100"
+              />
+              <button
+                onClick={saveName}
+                disabled={saving || !nameDraft.trim()}
+                className="p-2 rounded-lg bg-[#3370ff] text-white hover:bg-[#2860e1] disabled:opacity-50"
+                title="保存"
+              >
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setEditingName(true)}
+              className="w-full flex items-center justify-between gap-3 rounded-lg px-0 py-1 text-left group"
+            >
+              <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-slate-800">{session.title}</span>
+              <Edit3 size={14} className="shrink-0 text-slate-300 group-hover:text-[#3370ff]" />
+            </button>
+          )}
+          <div className="mt-3 grid grid-cols-2 gap-2 text-[12px]">
+            <div className="rounded-lg bg-[#f5f6f7] px-3 py-2">
+              <div className="text-slate-400">成员</div>
+              <div className="mt-1 font-semibold text-slate-700">{members.length + 1}</div>
+            </div>
+            <div className="rounded-lg bg-[#f5f6f7] px-3 py-2">
+              <div className="text-slate-400">状态</div>
+              <div className="mt-1 font-semibold text-slate-700">{session.status === 'archived' ? '已归档' : '活跃'}</div>
+            </div>
+          </div>
+        </section>
+
+        <section className="px-5 py-5">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div>
+              <div className="text-[13px] font-semibold text-slate-700">群成员</div>
+              <div className="text-[11px] text-slate-400">AI 成员</div>
+            </div>
+            <button
+              onClick={() => setShowAddPanel(prev => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#dee0e3] bg-white px-2.5 py-1.5 text-[12px] font-medium text-slate-600 hover:border-[#3370ff] hover:text-[#3370ff]"
+            >
+              <Plus size={13} />
+              添加
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center gap-3 rounded-lg px-2.5 py-2 bg-blue-50/60">
+              <div className="w-8 h-8 rounded-lg bg-white border border-blue-100 flex items-center justify-center text-[16px]">🤖</div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium text-slate-700">Orchestrator</div>
+                <div className="text-[11px] text-slate-400 truncate">群聊调度</div>
+              </div>
+              <span className="rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-[#3370ff]">群主</span>
+            </div>
+
+            {members.map(member => (
+              <div key={member.id} className="flex items-center gap-3 rounded-lg px-2.5 py-2 hover:bg-[#f5f6f7] group">
+                <div className="w-8 h-8 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center text-[16px] shrink-0">
+                  {member.emoji}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium text-slate-700 truncate">{member.name}</div>
+                  <div className="text-[11px] text-slate-400 truncate">{member.custom ? member.model : (member.tags || []).join(' · ')}</div>
+                </div>
+                <button
+                  onClick={() => removeMember(member)}
+                  disabled={saving || members.length <= 1}
+                  className="p-1.5 rounded-md text-slate-300 opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-500 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-300 transition-all"
+                  title={members.length <= 1 ? '群聊至少保留一个成员' : '移出群聊'}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {showAddPanel && (
+            <div className="mt-4 rounded-lg border border-[#dee0e3] bg-[#fafbfc] p-2.5">
+              <div className="relative mb-2">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder="搜索联系人"
+                  className="w-full rounded-lg border border-[#dee0e3] bg-white py-2 pl-8 pr-3 text-[12px] text-slate-700 outline-none focus:border-[#3370ff] focus:ring-1 focus:ring-blue-100"
+                />
+              </div>
+              <div className="max-h-[220px] overflow-y-auto space-y-1">
+                {filteredAgents.length === 0 ? (
+                  <div className="py-6 text-center text-[12px] text-slate-400">没有可添加的联系人</div>
+                ) : (
+                  filteredAgents.map(agent => (
+                    <button
+                      key={agent.id}
+                      onClick={() => addMember(agent)}
+                      disabled={saving}
+                      className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white disabled:opacity-50"
+                    >
+                      <span className="w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center text-[15px] shrink-0">{agent.emoji}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12px] font-medium text-slate-700 truncate">{agent.name}</span>
+                        <span className="block text-[10px] text-slate-400 truncate">{agent.custom ? agent.model : (agent.tags || []).join(' · ')}</span>
+                      </span>
+                      {saving ? <Loader2 size={13} className="animate-spin text-slate-300" /> : <Plus size={13} className="text-slate-300" />}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {error && <div className="mt-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-[12px] text-red-600">{error}</div>}
+        </section>
+      </div>
+    </aside>
+  )
+}
+
+export default function ChatPanel({
+  session,
+  agents,
+  onSend,
+  onOpenArtifact,
+  onOpenPreview,
+  connected,
+  onReconnect,
+  onRenameSession,
+  onUpdateGroupMembers,
+}) {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState([])
+  const [showGroupInfo, setShowGroupInfo] = useState(false)
   const bottomRef = useRef(null)
 
   useEffect(() => {
@@ -47,6 +296,7 @@ export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onO
   // otherwise we'd silently send last session's files to the next chat.
   useEffect(() => {
     setAttachments([])
+    setShowGroupInfo(false)
   }, [session?.id])
 
   const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
@@ -94,111 +344,145 @@ export default function ChatPanel({ session, agents, onSend, onOpenArtifact, onO
   const groupMembers = isGroup
     ? (session.group_agents || []).map(id => agents.find(a => a.id === id)).filter(Boolean)
     : []
+  const updateGroupMembers = (memberNames) => {
+    if (!onUpdateGroupMembers) return Promise.resolve(null)
+    return onUpdateGroupMembers(session.id, memberNames)
+  }
+  const renameCurrentSession = (nextName) => {
+    if (!onRenameSession) return Promise.resolve(null)
+    return onRenameSession(session.id, nextName)
+  }
   const lastMsg = session.messages[session.messages.length - 1]
   const isProcessing = session.task_status === 'processing'
   const showSkeleton = isProcessing && lastMsg && !lastMsg.isUser
 
   return (
-    <div className="flex-1 flex flex-col bg-[#fafbfc] min-w-0">
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="px-5 py-3.5 bg-white border-b border-[#dee0e3] shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              {isGroup && <Users size={16} className="text-[#3370ff] shrink-0" />}
-              <h2 className="text-[15px] font-semibold text-slate-800 truncate">{session.title}</h2>
-              <StatusDot status={session.task_status} />
+    <div className="flex-1 flex min-w-0 bg-[#fafbfc]">
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* ── Header ─────────────────────────────────────────────────────────── */}
+        <div className="px-5 py-3.5 bg-white border-b border-[#dee0e3] shrink-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                {isGroup && <Users size={16} className="text-[#3370ff] shrink-0" />}
+                <h2 className="text-[15px] font-semibold text-slate-800 truncate">{session.title}</h2>
+                <StatusDot status={session.task_status} />
+              </div>
+              <div className="text-[12px] text-slate-400 mt-0.5 flex items-center gap-1.5 min-w-0">
+                <span className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-emerald-400' : 'bg-red-400'}`} />
+                {isGroup ? (
+                  <>
+                    <span className="shrink-0">🤖 Orchestrator · </span>
+                    {groupMembers.slice(0, 8).map(m => (
+                      <span key={m.id} className="inline-flex items-center gap-0.5 shrink-0" title={m.name}>
+                        {m.emoji}
+                      </span>
+                    ))}
+                    {groupMembers.length > 8 && <span className="shrink-0">+{groupMembers.length - 8}</span>}
+                    <span className="text-slate-300 shrink-0">{groupMembers.length + 1} 人群聊</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{parentAgent?.emoji || '🤖'}</span>
+                    <span>{parentAgent?.name || 'Agent'}</span>
+                  </>
+                )}
+              </div>
             </div>
-            <div className="text-[12px] text-slate-400 mt-0.5 flex items-center gap-1.5">
-              <span className={`inline-block w-1.5 h-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-red-400'}`} />
-              {isGroup ? (
-                <>
-                  <span>🤖 Orchestrator · </span>
-                  {groupMembers.map(m => (
-                    <span key={m.id} className="inline-flex items-center gap-0.5" title={m.name}>
-                      {m.emoji}
-                    </span>
-                  ))}
-                  <span className="text-slate-300">群聊</span>
-                </>
-              ) : (
-                <>
-                  <span>{parentAgent?.emoji || '🤖'}</span>
-                  <span>{parentAgent?.name || 'Agent'}</span>
-                </>
-              )}
-            </div>
+            {isGroup && (
+              <button
+                onClick={() => setShowGroupInfo(prev => !prev)}
+                className={`p-2 rounded-lg border transition-all shrink-0 ${
+                  showGroupInfo
+                    ? 'border-[#3370ff] bg-[#e4edff] text-[#3370ff]'
+                    : 'border-[#dee0e3] bg-white text-slate-400 hover:border-[#3370ff] hover:text-[#3370ff]'
+                }`}
+                title="群信息"
+              >
+                <Info size={16} />
+              </button>
+            )}
           </div>
         </div>
-      </div>
 
-      {!connected && (
-        <div className="flex items-center justify-between gap-3 border-b border-amber-100 bg-amber-50 px-5 py-2 text-[12px] text-amber-700">
-          <div className="flex min-w-0 items-center gap-2">
-            <WifiOff size={14} className="shrink-0" />
-            <span className="truncate">连接已断开，正在自动重连；恢复前暂时无法发送新消息。</span>
-          </div>
-          <button
-            onClick={onReconnect}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 font-medium text-amber-700 transition-colors hover:bg-amber-100"
-          >
-            <RefreshCcw size={12} />
-            重新连接
-          </button>
-        </div>
-      )}
-
-      {/* ── Messages ───────────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto py-4 space-y-1">
-        {session.messages.length === 0 ? (
-          <div className="flex items-center justify-center h-full">
-            <p className="text-sm text-slate-400">发送第一条消息开始协作</p>
-          </div>
-        ) : (
-          session.messages.map(msg => (
-            <MessageBubble
-              key={msg.id}
-              message={msg}
-              onOpenArtifact={onOpenArtifact}
-              onOpenPreview={onOpenPreview}
-            />
-          ))
-        )}
-        {showSkeleton && <TypingSkeleton />}
-        <div ref={bottomRef} />
-      </div>
-
-      {/* ── Input bar ──────────────────────────────────────────────────────── */}
-      <div className="px-4 py-3 bg-white border-t border-[#dee0e3] shrink-0">
-        <div className="bg-[#f5f6f7] rounded-xl px-3 py-2 border border-[#dee0e3] focus-within:border-[#3370ff] focus-within:ring-2 focus-within:ring-blue-100 transition-all">
-          <AttachmentPicker
-            attachments={attachments}
-            onChange={setAttachments}
-            disabled={!connected}
-          />
-          <div className="flex items-center gap-2">
-            <input
-              value={input}
-              onChange={e => setInput(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
-              onPaste={handlePaste}
-              placeholder={connected ? '输入消息或粘贴图片，Enter 发送...' : '正在连接后端...'}
-              className="flex-1 bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
-            />
+        {!connected && (
+          <div className="flex items-center justify-between gap-3 border-b border-amber-100 bg-amber-50 px-5 py-2 text-[12px] text-amber-700">
+            <div className="flex min-w-0 items-center gap-2">
+              <WifiOff size={14} className="shrink-0" />
+              <span className="truncate">连接已断开，正在自动重连；恢复前暂时无法发送新消息。</span>
+            </div>
             <button
-              onClick={handleSend}
-              disabled={!canSend}
-              className={`p-1.5 rounded-lg transition-all shrink-0 ${
-                canSend
-                  ? 'bg-[#3370ff] text-white shadow-sm hover:bg-[#2860e1]'
-                  : 'bg-slate-200 text-slate-400'
-              }`}
+              onClick={onReconnect}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-200 bg-white px-2.5 py-1 font-medium text-amber-700 transition-colors hover:bg-amber-100"
             >
-              <Send size={15} />
+              <RefreshCcw size={12} />
+              重新连接
             </button>
           </div>
+        )}
+
+        {/* ── Messages ───────────────────────────────────────────────────────── */}
+        <div className="flex-1 overflow-y-auto py-4 space-y-1">
+          {session.messages.length === 0 ? (
+            <div className="flex items-center justify-center h-full">
+              <p className="text-sm text-slate-400">发送第一条消息开始协作</p>
+            </div>
+          ) : (
+            session.messages.map(msg => (
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                onOpenArtifact={onOpenArtifact}
+                onOpenPreview={onOpenPreview}
+              />
+            ))
+          )}
+          {showSkeleton && <TypingSkeleton />}
+          <div ref={bottomRef} />
+        </div>
+
+        {/* ── Input bar ──────────────────────────────────────────────────────── */}
+        <div className="px-4 py-3 bg-white border-t border-[#dee0e3] shrink-0">
+          <div className="bg-[#f5f6f7] rounded-xl px-3 py-2 border border-[#dee0e3] focus-within:border-[#3370ff] focus-within:ring-2 focus-within:ring-blue-100 transition-all">
+            <AttachmentPicker
+              attachments={attachments}
+              onChange={setAttachments}
+              disabled={!connected}
+            />
+            <div className="flex items-center gap-2">
+              <input
+                value={input}
+                onChange={e => setInput(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
+                onPaste={handlePaste}
+                placeholder={connected ? '输入消息或粘贴图片，Enter 发送...' : '正在连接后端...'}
+                className="flex-1 bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
+              />
+              <button
+                onClick={handleSend}
+                disabled={!canSend}
+                className={`p-1.5 rounded-lg transition-all shrink-0 ${
+                  canSend
+                    ? 'bg-[#3370ff] text-white shadow-sm hover:bg-[#2860e1]'
+                    : 'bg-slate-200 text-slate-400'
+                }`}
+              >
+                <Send size={15} />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
+      {isGroup && showGroupInfo && (
+        <GroupInfoDrawer
+          session={session}
+          agents={agents}
+          members={groupMembers}
+          onClose={() => setShowGroupInfo(false)}
+          onRename={renameCurrentSession}
+          onUpdateMembers={updateGroupMembers}
+        />
+      )}
     </div>
   )
 }

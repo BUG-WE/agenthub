@@ -574,11 +574,13 @@ export default function App() {
     return next
   }
 
-  const handleRenameSession = async (sessionId, currentTitle = '') => {
-    const title = window.prompt('重命名任务', currentTitle || '')
-    if (title === null) return
+  const handleRenameSession = async (sessionId, currentTitle = '', nextTitle = null) => {
+    const current = sessions.find(session => session.id === sessionId)
+    const currentName = currentTitle || current?.title || current?.name || ''
+    const title = nextTitle === null ? window.prompt('重命名任务', currentName) : nextTitle
+    if (title === null) return null
     const trimmed = title.trim()
-    if (!trimmed || trimmed === currentTitle) return
+    if (!trimmed || trimmed === currentName) return current || null
 
     try {
       const updated = await updateSession(sessionId, { name: trimmed })
@@ -590,9 +592,31 @@ export default function App() {
             : session,
         ),
       )
+      return normalized
     } catch (err) {
       console.error('Failed to rename session:', err)
+      throw err
     }
+  }
+
+  const handleRenameSessionTo = async (sessionId, title) => {
+    return handleRenameSession(sessionId, '', title)
+  }
+
+  const handleUpdateGroupMembers = async (sessionId, memberNames) => {
+    const uniqueMemberNames = [...new Set(memberNames.filter(Boolean))]
+    const updated = await updateSession(sessionId, {
+      agents: ['Orchestrator', ...uniqueMemberNames.filter(name => name !== 'Orchestrator')],
+    })
+    const normalized = normalizeSession(updated)
+    setSessions(prev =>
+      prev.map(session =>
+        session.id === sessionId
+          ? { ...session, ...normalized, task_status: session.task_status, unread: Number(session.unread || 0) }
+          : session,
+      ),
+    )
+    return normalized
   }
 
   const handleArchiveSession = async (sessionId) => {
@@ -877,6 +901,8 @@ export default function App() {
           onOpenPreview={handleOpenPreview}
           connected={connected}
           onReconnect={reconnectWs}
+          onRenameSession={handleRenameSessionTo}
+          onUpdateGroupMembers={handleUpdateGroupMembers}
         />
       )}
       {drawerArtifact && (

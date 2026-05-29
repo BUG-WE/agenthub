@@ -25,6 +25,7 @@ class SessionUpdateRequest(BaseModel):
     )
     status: Literal["active", "archived"] | None = None
     pinned: bool | None = None
+    agents: list[str] | None = None
 
 
 class MessageArtifactUpdateRequest(BaseModel):

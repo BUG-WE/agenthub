@@ -14,7 +14,10 @@ export async function createSession(name, type = 'single', agents = null) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  if (!res.ok) throw new Error(`Failed to create session: ${res.status}`)
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to create session: ${res.status}`)
+  }
   return res.json()
 }
 
@@ -30,7 +33,10 @@ export async function updateSession(sessionId, updates) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updates),
   })
-  if (!res.ok) throw new Error(`Failed to update session: ${res.status}`)
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to update session: ${res.status}`)
+  }
   return res.json()
 }
 

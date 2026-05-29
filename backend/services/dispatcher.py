@@ -136,11 +136,20 @@ class AgentDispatcher:
             },
         ]
 
-        # Chain through all group-enabled agents from the registry
-        for agent_meta in list_group_agents():
+        # Chain through the members currently configured on this group.
+        configured_members = [
+            name
+            for name in list(session.agents or [])
+            if name and name != "Orchestrator"
+        ]
+        member_names = configured_members or [agent_meta.name for agent_meta in list_group_agents()]
+        for member_name in member_names:
+            agent_meta = await self._resolve_agent(db_session, member_name)
+            if agent_meta is None:
+                continue
             reply = await self._stream_agent_reply(
                 session=session,
-                model_name=agent_meta.name,
+                model_name=member_name,
                 history=prompt_history,
                 user_content=user_content,
                 db_session=db_session,

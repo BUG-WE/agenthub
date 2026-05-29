@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..agents.registry import list_agents
 from ..database import get_db_session
-from ..models import ChatMessage, ChatSession
+from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import (
     ApplyPatchRequest,
     MessageArtifactUpdateRequest,
@@ -25,6 +26,46 @@ from ..services.patches import (
 )
 
 router = APIRouter()
+
+
+async def _enabled_agent_names(db_session: AsyncSession) -> set[str]:
+    names = {agent.name for agent in list_agents(enabled_only=True)}
+    result = await db_session.execute(
+        select(CustomAgent.name).where(CustomAgent.enabled.is_(True))
+    )
+    names.update(result.scalars().all())
+    return names
+
+
+async def _normalize_session_agents(
+    db_session: AsyncSession,
+    session_type: Literal["single", "group"],
+    agents: list[str] | None,
+) -> list[str]:
+    defaults = ["Orchestrator", "BugWe", "Claude", "Codex"] if session_type == "group" else ["BugWe"]
+    raw_agents = agents if agents is not None else defaults
+    cleaned: list[str] = []
+    for item in raw_agents:
+        name = str(item).strip()
+        if name and name not in cleaned:
+            cleaned.append(name)
+
+    if session_type == "group":
+        member_names = [name for name in cleaned if name != "Orchestrator"]
+        if not member_names:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Group chat requires at least one member")
+        cleaned = ["Orchestrator", *member_names]
+    elif not cleaned:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Single chat requires an agent")
+
+    enabled_names = await _enabled_agent_names(db_session)
+    invalid = [name for name in cleaned if name not in enabled_names]
+    if invalid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown or disabled agents: {', '.join(invalid)}",
+        )
+    return cleaned
 
 
 @router.get("/sessions")
@@ -47,7 +88,7 @@ async def create_session(
     data: SessionCreateRequest,
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    agents = data.agents or (["Orchestrator", "BugWe", "Claude", "Codex"] if data.type == "group" else ["BugWe"])
+    agents = await _normalize_session_agents(db_session, data.type, data.agents or None)
     now = datetime.utcnow()
     session = ChatSession(
         name=data.name,
@@ -88,7 +129,7 @@ async def update_session(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    if data.name is None and data.status is None and data.pinned is None:
+    if data.name is None and data.status is None and data.pinned is None and data.agents is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No session updates provided")
 
     now = datetime.utcnow()
@@ -104,6 +145,9 @@ async def update_session(
         session.last_active_at = now
     if data.pinned is not None:
         session.pinned = data.pinned
+    if data.agents is not None:
+        session.agents = await _normalize_session_agents(db_session, session.type, data.agents)
+        session.last_active_at = now
     await db_session.commit()
     await db_session.refresh(session)
     return serialize_session(session)
