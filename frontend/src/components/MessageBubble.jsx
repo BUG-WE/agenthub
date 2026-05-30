@@ -4,11 +4,23 @@ import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import CopyButton from './CopyButton'
 import ReasoningPanel from './ReasoningPanel'
 
-function TaskStatusCard({ steps }) {
+function taskStatusSteps(status) {
+  if (!status) return []
+  if (Array.isArray(status)) return status
+  return Array.isArray(status.steps) ? status.steps : []
+}
+
+function TaskStatusCard({ status }) {
+  const steps = taskStatusSteps(status)
   if (!steps || steps.length === 0) return null
+  const isArtifactGeneration = status?.kind === 'artifact_generation'
+  if (isArtifactGeneration) return <ArtifactOperationRow status={status} />
+
   return (
     <div className="bg-white border border-[#dee0e3] rounded-xl p-4 space-y-2 min-w-[280px] shadow-sm">
-      <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-3">任务流水线</div>
+      <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-3">
+        任务流水线
+      </div>
       {steps.map((step, i) => {
         const isLast = i === steps.length - 1
         return (
@@ -29,6 +41,23 @@ function TaskStatusCard({ steps }) {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+function ArtifactOperationRow({ status }) {
+  const action = status?.action || (status?.artifactType === 'diff' ? '正在修改' : '正在创建')
+  const filename = status?.filename || '产物'
+  const additions = Number(status?.additions || 0)
+  const deletions = Number(status?.deletions || 0)
+
+  return (
+    <div className="flex items-center gap-2 px-1 py-1 text-[13px] leading-5 text-slate-400">
+      <Loader2 size={14} className="shrink-0 animate-spin text-slate-400" />
+      <span className="shrink-0">{action}</span>
+      <span className="min-w-0 truncate font-medium text-[#3370ff]">{filename}</span>
+      <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
+      <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
     </div>
   )
 }
@@ -355,7 +384,7 @@ export default function MessageBubble({
           </div>
         )}
 
-        {taskStatus && <TaskStatusCard steps={taskStatus} />}
+        {taskStatus && <TaskStatusCard status={taskStatus} />}
         {artifacts.map((item, index) => (
           <ArtifactCard
             key={item.id || `${item.title || item.type}-${index}`}

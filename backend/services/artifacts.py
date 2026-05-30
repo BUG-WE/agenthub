@@ -45,6 +45,12 @@ class ParsedAgentOutput:
     thinking: bool = False  # True when an unclosed <think> is still mid-stream
 
 
+@dataclass(slots=True)
+class StreamedAgentOutput:
+    content: str
+    task_status: dict[str, Any] | None = None
+
+
 # Reasoning models (Qwen3, DeepSeek R1, etc.) wrap their chain-of-thought in
 # `<think>…</think>` tags. We strip those before showing the message body and
 # expose the inner text as a separate field the UI can render as a collapsible
@@ -261,6 +267,50 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     )
 
 
+def stream_agent_output(visible_content: str) -> StreamedAgentOutput:
+    """Return the body that is safe to show while the model is still streaming.
+
+    Artifact payloads can be very large, especially HTML pages and unified
+    diffs. During streaming we hide those fenced/raw payloads and expose a
+    lightweight status card instead; the final parser still receives the raw
+    text and turns it into a real artifact once generation completes.
+    """
+    content = visible_content or ""
+    consumed: list[tuple[int, int]] = []
+    hint: dict[str, Any] | None = None
+
+    for start, end, header, body, _closed in _iter_stream_fences(content):
+        candidate = _artifact_hint_from_stream_fence(header, body)
+        if not candidate:
+            continue
+        consumed.append((start, end))
+        hint = hint or candidate
+
+    if hint is None:
+        raw_diff = _stream_raw_diff_span(content)
+        if raw_diff is not None:
+            start, end = raw_diff
+            consumed.append((start, end))
+            diff_text = content[start:end]
+            hint = {
+                "type": "diff",
+                "title": _title_from_diff(diff_text),
+                "filename": _filename_from_diff(diff_text),
+                "action": "正在修改",
+                **_diff_line_stats(diff_text),
+            }
+
+    if not consumed:
+        return StreamedAgentOutput(content=content.strip(), task_status=None)
+
+    cleaned = _remove_spans(content, consumed).strip()
+    hint = _merge_artifact_hint_with_context(hint or {}, cleaned)
+    return StreamedAgentOutput(
+        content=cleaned,
+        task_status=_artifact_generation_status(hint),
+    )
+
+
 def _is_meaningful_artifact(item: dict[str, Any]) -> bool:
     """Filter out artifact wrappers that are really just plain text answers.
 
@@ -283,6 +333,269 @@ def _is_meaningful_artifact(item: dict[str, Any]) -> bool:
             return True
         return False
     return True
+
+
+def _artifact_generation_status(hint: dict[str, Any]) -> dict[str, Any]:
+    artifact_type = (hint.get("type") or "artifact").strip().lower()
+    filename = (hint.get("filename") or hint.get("title") or "").strip()
+    action = (hint.get("action") or "").strip()
+    if not action:
+        action = "正在修改" if artifact_type == "diff" else "正在创建"
+    additions = _safe_int(hint.get("additions"))
+    deletions = _safe_int(hint.get("deletions"))
+    labels = {
+        "html": "正在生成网页文件",
+        "diff": "正在生成 Diff",
+        "code": "正在生成源码文件",
+        "file": "正在生成文件",
+    }
+    name = labels.get(artifact_type, "正在生成产物")
+    if filename:
+        name = f"{name}：{filename}"
+    return {
+        "kind": "artifact_generation",
+        "artifactType": artifact_type,
+        "action": action,
+        "filename": filename,
+        "additions": additions,
+        "deletions": deletions,
+        "steps": [{"name": name, "status": "processing"}],
+    }
+
+
+def _merge_artifact_hint_with_context(hint: dict[str, Any], context: str) -> dict[str, Any]:
+    next_hint = dict(hint)
+    filename = str(next_hint.get("filename") or "").strip()
+    if not filename:
+        filename = _filename_hint_from_context(context)
+        if filename:
+            next_hint["filename"] = filename
+
+    artifact_type = str(next_hint.get("type") or "").strip().lower()
+    if filename and artifact_type in {"", "artifact"}:
+        inferred = _infer_type_from_filename(filename)
+        if inferred:
+            next_hint["type"] = inferred
+    return next_hint
+
+
+def _filename_hint_from_context(context: str) -> str:
+    known_extensions = {"html", "htm", "diff", "patch", *_CODE_EXTENSIONS}
+    pattern = re.compile(
+        r"`(?P<quoted>[^`\s]+\.[A-Za-z0-9]{1,10})`|"
+        r"(?<![\w./\\-])(?P<plain>[\w./\\-]+\.[A-Za-z0-9]{1,10})(?![\w./\\-])"
+    )
+    for match in pattern.finditer(context or ""):
+        candidate = (match.group("quoted") or match.group("plain") or "").strip()
+        candidate = candidate.strip(".,;:!?，。；：！？、()[]{}<>\"'")
+        ext = candidate.rsplit(".", 1)[-1].lower() if "." in candidate else ""
+        if ext in known_extensions:
+            return candidate.replace("\\", "/").rsplit("/", 1)[-1]
+    return ""
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _created_line_stats(body: str) -> dict[str, int]:
+    return {"additions": len((body or "").splitlines()), "deletions": 0}
+
+
+def _diff_line_stats(diff_text: str) -> dict[str, int]:
+    additions = 0
+    deletions = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
+    return {"additions": additions, "deletions": deletions}
+
+
+def _iter_stream_fences(content: str) -> list[tuple[int, int, str, str, bool]]:
+    """Find complete and currently-open fenced blocks in streamed content."""
+    fences: list[tuple[int, int, str, str, bool]] = []
+    cursor = 0
+    while True:
+        start = content.find("```", cursor)
+        if start < 0:
+            break
+        header_start = start + 3
+        newline = content.find("\n", header_start)
+        if newline < 0:
+            header = content[header_start:].strip()
+            fences.append((start, len(content), header, "", False))
+            break
+
+        header = content[header_start:newline].strip()
+        body_start = newline + 1
+        close = content.find("```", body_start)
+        if close < 0:
+            fences.append((start, len(content), header, content[body_start:], False))
+            break
+
+        fences.append((start, close + 3, header, content[body_start:close].strip("\n"), True))
+        cursor = close + 3
+    return fences
+
+
+def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] | None:
+    language = _language_from_header(header)
+    if language in {"agenthub-artifact", "agenthub"}:
+        payload = _load_json_payload(body)
+        items, _deployments = _artifacts_from_payload(payload) if payload is not None else ([], [])
+        item = next((candidate for candidate in items if _is_meaningful_artifact(candidate)), None)
+        if item:
+            body = str(item.get("code") or item.get("content") or "")
+            stats = _diff_line_stats(body) if item.get("type") == "diff" else _created_line_stats(body)
+            return {
+                "type": str(item.get("type") or "artifact"),
+                "title": str(item.get("title") or ""),
+                "filename": str(item.get("filename") or ""),
+                "action": "正在修改" if item.get("type") == "diff" else "正在创建",
+                **stats,
+            }
+        partial = _partial_artifact_hint_from_json_text(body)
+        if partial:
+            return partial
+        return {"type": "artifact", "title": "", "filename": "", "additions": 0, "deletions": 0}
+
+    if language in {"html", "htm"}:
+        return {
+            "type": "html",
+            "title": _header_value(header, "title") or _header_value(header, "filename") or "HTML Preview",
+            "filename": _header_value(header, "filename") or _header_value(header, "file") or "index.html",
+            "action": "正在创建",
+            **_created_line_stats(body),
+        }
+
+    if language in {"diff", "patch"}:
+        return {
+            "type": "diff",
+            "title": _header_value(header, "title") or _title_from_diff(body),
+            "filename": _header_value(header, "filename") or _header_value(header, "file") or _filename_from_diff(body),
+            "action": "正在修改",
+            **_diff_line_stats(body),
+        }
+
+    if language and language not in {"text", "txt", "plain"}:
+        filename = _header_value(header, "filename") or _header_value(header, "file")
+        title = _header_value(header, "title")
+        if filename or title:
+            return {
+                "type": _infer_type_from_filename(filename) or "code",
+                "title": title or filename,
+                "filename": filename,
+                "action": "正在创建",
+                **_created_line_stats(body),
+            }
+
+    return None
+
+
+def _partial_artifact_hint_from_json_text(body: str) -> dict[str, Any] | None:
+    text = body or ""
+    if not text.strip():
+        return {"type": "artifact", "title": "", "filename": "", "additions": 0, "deletions": 0}
+
+    artifact_type = _json_string_field(text, "type") or _json_string_field(text, "kind") or ""
+    if artifact_type in {"preview", "web", "webpage", "website"}:
+        artifact_type = "html"
+    elif artifact_type in {"artifact", "snippet"}:
+        artifact_type = "code"
+    elif artifact_type in {"attachment", "download"}:
+        artifact_type = "file"
+
+    filename = _json_string_field(text, "filename") or _json_string_field(text, "file") or _json_string_field(text, "path") or ""
+    title = _json_string_field(text, "title") or ""
+    language = (_json_string_field(text, "language") or _json_string_field(text, "lang") or "").lower()
+    code = _json_string_field(text, "code")
+    if code is None:
+        code = _json_string_field(text, "content")
+    if code is None:
+        code = _json_string_field(text, "text")
+    if code is None:
+        code = _json_string_field(text, "diff")
+    if code is None:
+        code = _json_string_field(text, "html")
+
+    inferred = _infer_type_from_filename(filename)
+    if not artifact_type:
+        if inferred:
+            artifact_type = inferred
+        elif language in {"html", "htm"}:
+            artifact_type = "html"
+        elif language in {"diff", "patch"}:
+            artifact_type = "diff"
+        elif language:
+            artifact_type = "code"
+        else:
+            artifact_type = "artifact"
+
+    if artifact_type == "artifact" and code:
+        if _looks_like_html(code):
+            artifact_type = "html"
+        elif code.lstrip().startswith(("--- ", "diff --git ")):
+            artifact_type = "diff"
+
+    stats = _diff_line_stats(code or "") if artifact_type == "diff" else _created_line_stats(code or "")
+    return {
+        "type": artifact_type,
+        "title": title,
+        "filename": filename,
+        "action": "正在修改" if artifact_type == "diff" else "正在创建",
+        **stats,
+    }
+
+
+def _json_string_field(text: str, key: str) -> str | None:
+    match = re.search(rf'"{re.escape(key)}"\s*:\s*"', text)
+    if not match:
+        return None
+
+    start = match.end()
+    chars: list[str] = []
+    escaped = False
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if escaped:
+            chars.append("\\" + ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == '"':
+            break
+        else:
+            chars.append(ch)
+        i += 1
+
+    raw = "".join(chars)
+    try:
+        return json.loads(f'"{raw}"')
+    except json.JSONDecodeError:
+        return raw.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _stream_raw_diff_span(content: str) -> tuple[int, int] | None:
+    """Return a raw unified-diff span even while the diff is still incomplete."""
+    lines = content.splitlines(keepends=True)
+    offsets: list[int] = []
+    cursor = 0
+    for line in lines:
+        offsets.append(cursor)
+        cursor += len(line)
+
+    for index, line in enumerate(lines):
+        if line.startswith("diff --git ") or line.startswith("--- "):
+            return offsets[index], len(content)
+    return None
 
 
 def artifact_context_for_prompt(artifact: dict[str, Any] | None, deployment: dict[str, Any] | None = None) -> str:

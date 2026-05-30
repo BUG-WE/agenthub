@@ -12,7 +12,7 @@ from ..adapters.openai_adapter import call_llm_stream
 from ..agents.registry import agent_meta_from_custom, get_agent, list_group_agents
 from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
-from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output
+from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
 
 
 class BroadcastManager(Protocol):
@@ -233,9 +233,12 @@ class AgentDispatcher:
                 # Pure mid-stream reasoning: route everything to the panel.
                 message.content = ""
                 message.reasoning = raw_buffer
+                message.task_status = None
             else:
                 reasoning, visible, _ = extract_thinking(raw_buffer)
-                message.content = visible
+                streamed = stream_agent_output(visible)
+                message.content = streamed.content
+                message.task_status = streamed.task_status
                 message.reasoning = reasoning or None
 
             state.content = raw_buffer  # full raw kept for final parse
@@ -244,6 +247,7 @@ class AgentDispatcher:
 
         parsed = parse_agent_output(raw_buffer)
         message.content = parsed.content
+        message.task_status = None
         message.artifact = parsed.artifact
         message.deployment = parsed.deployment
         message.reasoning = parsed.reasoning or None

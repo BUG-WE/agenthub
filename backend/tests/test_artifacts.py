@@ -1,6 +1,6 @@
 import unittest
 
-from backend.services.artifacts import parse_agent_output
+from backend.services.artifacts import parse_agent_output, stream_agent_output
 
 
 class ArtifactParserTests(unittest.TestCase):
@@ -43,6 +43,65 @@ class ArtifactParserTests(unittest.TestCase):
         self.assertEqual(parsed.artifact["type"], "html")
         self.assertEqual(parsed.artifact["filename"], "index.html")
         self.assertEqual(parsed.deployment["status"], "ready")
+
+
+class ArtifactStreamTests(unittest.TestCase):
+    def test_plain_code_fence_streams_normally(self):
+        streamed = stream_agent_output(
+            "常用命令：\n\n"
+            "```bash\n"
+            "git init\n"
+            "```"
+        )
+
+        self.assertIsNone(streamed.task_status)
+        self.assertIn("git init", streamed.content)
+
+    def test_open_html_fence_is_hidden_while_streaming(self):
+        streamed = stream_agent_output(
+            "预览：\n\n"
+            "```html\n"
+            "<!doctype html><html><body>Hello"
+        )
+
+        self.assertNotIn("<!doctype", streamed.content)
+        self.assertEqual(streamed.content, "预览：")
+        self.assertEqual(streamed.task_status["kind"], "artifact_generation")
+        self.assertEqual(streamed.task_status["artifactType"], "html")
+        self.assertEqual(streamed.task_status["action"], "正在创建")
+        self.assertEqual(streamed.task_status["filename"], "index.html")
+        self.assertEqual(streamed.task_status["additions"], 1)
+        self.assertEqual(streamed.task_status["deletions"], 0)
+
+    def test_raw_diff_is_hidden_while_streaming(self):
+        streamed = stream_agent_output(
+            "修改如下：\n\n"
+            "--- a/app.py\n"
+            "+++ b/app.py\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new"
+        )
+
+        self.assertEqual(streamed.content, "修改如下：")
+        self.assertEqual(streamed.task_status["artifactType"], "diff")
+        self.assertEqual(streamed.task_status["filename"], "app.py")
+        self.assertEqual(streamed.task_status["action"], "正在修改")
+        self.assertEqual(streamed.task_status["additions"], 1)
+        self.assertEqual(streamed.task_status["deletions"], 1)
+
+    def test_partial_agenthub_artifact_uses_context_filename_and_dynamic_lines(self):
+        streamed = stream_agent_output(
+            "下面是一个网页示例，可直接保存为 `index.html` 打开。\n\n"
+            "```agenthub-artifact\n"
+            '{"type":"html","title":"Preview","language":"html","code":"<!doctype html>\\n<html>\\n<body>'
+        )
+
+        self.assertEqual(streamed.content, "下面是一个网页示例，可直接保存为 `index.html` 打开。")
+        self.assertEqual(streamed.task_status["artifactType"], "html")
+        self.assertEqual(streamed.task_status["filename"], "index.html")
+        self.assertEqual(streamed.task_status["additions"], 3)
+        self.assertEqual(streamed.task_status["deletions"], 0)
 
 
 if __name__ == "__main__":

@@ -462,7 +462,8 @@ export default function ChatPanel({
   }
   const lastMsg = session.messages[session.messages.length - 1]
   const isProcessing = session.task_status === 'processing'
-  const showSkeleton = isProcessing && lastMsg && !lastMsg.isUser
+  const assistantIsStillEmpty = lastMsg && !lastMsg.isUser && !lastMsg.content && !lastMsg.reasoning && !lastMsg.taskStatus && !lastMsg.artifact && !lastMsg.deployment
+  const showSkeleton = isProcessing && (!lastMsg || lastMsg.isUser || assistantIsStillEmpty)
 
   return (
     <div className="flex-1 flex min-w-0 bg-[#fafbfc]">

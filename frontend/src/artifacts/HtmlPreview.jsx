@@ -242,31 +242,48 @@ export default function HtmlPreview({ code, title, filename, compact = false, cl
 
 export function HtmlThumbnail({ code, title, scale = 0.45, height = 180, onClick }) {
   const displayTitle = title || 'HTML Preview'
+  const srcDoc = useMemo(() => buildSrcDoc(code), [code])
+  const previewKey = useMemo(() => {
+    let hash = 0
+    const text = code || ''
+    for (let i = 0; i < text.length; i += 1) {
+      hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0
+    }
+    return `${text.length}-${hash}`
+  }, [code])
 
   return (
     <div
-      className="relative w-full overflow-hidden border-y border-[#dee0e3] bg-slate-950"
+      className="relative w-full overflow-hidden border-y border-[#dee0e3] bg-slate-100"
       style={{ height: `${height}px` }}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onClick={onClick}
       onKeyDown={onClick ? e => { if (e.key === 'Enter') onClick() } : undefined}
+      title={displayTitle}
     >
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_20%,#1e3a5f,#0f172a_68%)]" />
-      <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-white/10 to-transparent" />
-      <div className="absolute left-5 top-5 right-5 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[12px] font-semibold text-white truncate">{displayTitle}</div>
-          <div className="mt-1 text-[10px] text-slate-400">点击打开后运行预览</div>
-        </div>
-        <span className="rounded-md border border-slate-600 bg-slate-800/80 px-2 py-1 text-[10px] font-medium uppercase text-slate-300">
-          HTML
-        </span>
+      <div
+        className="absolute left-0 top-0 origin-top-left pointer-events-none"
+        style={{
+          width: `${100 / scale}%`,
+          height: `${100 / scale}%`,
+          transform: `scale(${scale})`,
+        }}
+      >
+        <iframe
+          key={previewKey}
+          title={displayTitle}
+          sandbox={SANDBOX}
+          srcDoc={srcDoc}
+          tabIndex={-1}
+          className="h-full w-full border-0 bg-white"
+        />
       </div>
-      <div className="absolute inset-x-5 bottom-5 h-16 rounded-lg border border-sky-400/70 bg-sky-950/30" />
-      <div className="absolute bottom-8 left-8 h-2 w-2 rounded-full bg-yellow-300 shadow-[54px_-38px_0_#facc15,140px_12px_0_#facc15,250px_-28px_0_#facc15]" />
-      <div className="absolute bottom-12 right-14 h-5 w-5 rotate-45 rounded-sm bg-red-500/90" />
-      <div className="absolute bottom-9 right-40 h-4 w-4 rotate-12 rounded-sm bg-red-500/80" />
+      {!code && (
+        <div className="absolute inset-0 flex items-center justify-center text-[12px] text-slate-400">
+          暂无预览
+        </div>
+      )}
       {onClick && <div className="absolute inset-0 bg-transparent transition-colors hover:bg-white/5" />}
     </div>
   )

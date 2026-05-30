@@ -159,7 +159,7 @@ function normalizeMessage(message) {
     avatar: message.avatar,
     content: message.content,
     isUser: message.is_user,
-    taskStatus: message.task_status?.steps || null,
+    taskStatus: message.task_status || null,
     artifact: attachMessageIdToArtifact(message.artifact, message.id),
     deployment: attachMessageIdToDeployment(message.deployment, message.id),
     attachments: message.attachments || [],
@@ -399,10 +399,8 @@ export default function App() {
     })
 
     if (!data.is_user) {
-      // While streaming the assistant content can be empty mid-flight; only
-      // mark success once we have actual text. Other concurrent tasks on the
-      // same session will still appear as their own messages.
-      updateSessionStatus(sessionId, data.content ? 'success' : 'processing')
+      const stillStreaming = Boolean(data.task_status) || (!data.content && !data.artifact && !data.deployment)
+      updateSessionStatus(sessionId, stillStreaming ? 'processing' : 'success')
     }
 
     if (data.content) {
