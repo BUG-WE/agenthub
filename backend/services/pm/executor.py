@@ -1,0 +1,217 @@
+"""Single-round DAG executor for PM scheduler tasks."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from ..artifacts import content_with_artifact_context
+from .schema import Task
+
+
+class PMRuntimeError(Exception):
+    """Raised when the task graph cannot be executed."""
+
+
+class TaskStatus(str, Enum):
+    OK = "ok"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+
+
+@dataclass(slots=True)
+class TaskResult:
+    task_id: str
+    assignee: str
+    status: TaskStatus
+    content: str
+    artifact: dict | None
+    deployment: dict | None
+    error: str | None = None
+
+
+def build_worker_prompt(task: Task, goal: str, dep_results: dict[str, TaskResult]) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                "You are being assigned one focused subtask by a project manager. "
+                "Complete only this subtask using the provided inputs."
+            ),
+            "sender": "AgentHub",
+        },
+        {
+            "role": "user",
+            "content": f"[Goal] {goal}\n[Your task] {task.title}\n[Done when] {task.done_when}",
+            "sender": "AgentHub",
+        },
+    ]
+    for dep_id in task.depends_on:
+        result = dep_results[dep_id]
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"[Input from {result.assignee} / {dep_id}]\n"
+                    f"{content_with_artifact_context(result.content, result.artifact, result.deployment)}"
+                ),
+                "sender": result.assignee,
+            }
+        )
+    messages.append(
+        {
+            "role": "user",
+            "content": "Use only the context above and return the subtask result directly.",
+            "sender": "AgentHub",
+        }
+    )
+    return messages
+
+
+class TaskGraphExecutor:
+    def __init__(
+        self,
+        dispatcher,
+        session,
+        session_factory,
+        goal: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.dispatcher = dispatcher
+        self.session = session
+        self.session_factory = session_factory
+        self.goal = goal
+        self.history = list(history or [])
+        self._result_lock = asyncio.Lock()
+
+    async def run_once(self, tasks: list[Task]) -> dict[str, TaskResult]:
+        return await self.run_once_with_context(tasks, {})
+
+    async def run_once_with_context(
+        self,
+        tasks: list[Task],
+        prior_results: dict[str, TaskResult],
+    ) -> dict[str, TaskResult]:
+        layers = _topological_layers(tasks, external_task_ids=set(prior_results))
+        results: dict[str, TaskResult] = dict(prior_results)
+        current_results: dict[str, TaskResult] = {}
+
+        for layer in layers:
+            layer_results = await asyncio.gather(*(self._run_task(task, results) for task in layer))
+            async with self._result_lock:
+                for result in layer_results:
+                    results[result.task_id] = result
+                    current_results[result.task_id] = result
+
+        return current_results
+
+    async def _run_task(self, task: Task, previous_results: dict[str, TaskResult]) -> TaskResult:
+        blocking = [
+            previous_results[dep_id]
+            for dep_id in task.depends_on
+            if previous_results[dep_id].status in {TaskStatus.FAILED, TaskStatus.BLOCKED}
+        ]
+        if blocking:
+            blocked_by = ", ".join(result.task_id for result in blocking)
+            result = TaskResult(
+                task_id=task.id,
+                assignee=task.assignee,
+                status=TaskStatus.BLOCKED,
+                content="",
+                artifact=None,
+                deployment=None,
+                error=f"Blocked by failed dependencies: {blocked_by}",
+            )
+            async with self.session_factory() as branch_db:
+                await self.dispatcher.broadcast_note(
+                    self.session,
+                    branch_db,
+                    f"Task {task.id} blocked because dependencies failed: {blocked_by}",
+                )
+                await _finalize_session(branch_db)
+            return result
+
+        prompt = build_worker_prompt(task, self.goal, previous_results)
+        try:
+            async with self.session_factory() as branch_db:
+                reply = await self.dispatcher._stream_agent_reply(
+                    session=self.session,
+                    model_name=task.assignee,
+                    history=prompt,
+                    user_content="",
+                    db_session=branch_db,
+                )
+                await _finalize_session(branch_db)
+            return TaskResult(
+                task_id=task.id,
+                assignee=task.assignee,
+                status=TaskStatus.OK,
+                content=reply.content,
+                artifact=reply.artifact,
+                deployment=reply.deployment,
+                error=None,
+            )
+        except Exception as exc:
+            message = str(exc)
+            async with self.session_factory() as branch_db:
+                await self.dispatcher.broadcast_note(
+                    self.session,
+                    branch_db,
+                    f"Task {task.id} failed: {message}",
+                )
+                await _finalize_session(branch_db)
+            return TaskResult(
+                task_id=task.id,
+                assignee=task.assignee,
+                status=TaskStatus.FAILED,
+                content="",
+                artifact=None,
+                deployment=None,
+                error=message,
+            )
+
+
+def _topological_layers(tasks: list[Task], external_task_ids: set[str] | None = None) -> list[list[Task]]:
+    task_by_id = {task.id: task for task in tasks}
+    if len(task_by_id) != len(tasks):
+        raise PMRuntimeError("duplicate task id")
+
+    external_ids = set(external_task_ids or set())
+    indegree = {task.id: 0 for task in tasks}
+    children: dict[str, list[str]] = defaultdict(list)
+    for task in tasks:
+        for dep_id in task.depends_on:
+            if dep_id in external_ids:
+                continue
+            if dep_id not in task_by_id:
+                raise PMRuntimeError(f"missing dependency {dep_id} for task {task.id}")
+            indegree[task.id] += 1
+            children[dep_id].append(task.id)
+
+    ready = deque(task_id for task_id, count in indegree.items() if count == 0)
+    layers: list[list[Task]] = []
+    visited = 0
+    while ready:
+        current_ids = list(ready)
+        ready.clear()
+        layers.append([task_by_id[task_id] for task_id in current_ids])
+        visited += len(current_ids)
+        for task_id in current_ids:
+            for child_id in children[task_id]:
+                indegree[child_id] -= 1
+                if indegree[child_id] == 0:
+                    ready.append(child_id)
+
+    if visited != len(tasks):
+        raise PMRuntimeError("task graph contains a cycle")
+    return layers
+
+
+async def _finalize_session(db_session: Any) -> None:
+    if hasattr(db_session, "commit"):
+        await db_session.commit()
+    else:
+        await db_session.flush()

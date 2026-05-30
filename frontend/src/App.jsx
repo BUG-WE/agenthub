@@ -158,6 +158,7 @@ function normalizeMessage(message) {
     sender: message.sender,
     avatar: message.avatar,
     content: message.content,
+    kind: message.kind || 'message',
     isUser: message.is_user,
     taskStatus: message.task_status || null,
     artifact: attachMessageIdToArtifact(message.artifact, message.id),

@@ -1,0 +1,233 @@
+import asyncio
+import time
+from dataclasses import dataclass
+
+from backend.services.pm.executor import TaskGraphExecutor, TaskResult, TaskStatus
+from backend.services.pm.schema import Task
+
+
+@dataclass
+class _Reply:
+    content: str
+    artifact: dict | None = None
+    deployment: dict | None = None
+
+
+@dataclass
+class _Session:
+    id: int = 1
+
+
+class _BranchSession:
+    _next_id = 0
+
+    def __init__(self, seen_ids):
+        type(self)._next_id += 1
+        self.id = type(self)._next_id
+        self.seen_ids = seen_ids
+
+    async def __aenter__(self):
+        self.seen_ids.append(self.id)
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def flush(self):
+        return None
+
+
+class _SessionFactory:
+    def __init__(self):
+        self.seen_ids = []
+
+    def __call__(self):
+        return _BranchSession(self.seen_ids)
+
+
+class _Dispatcher:
+    def __init__(self, *, delay=0.0, fail=None):
+        self.delay = delay
+        self.fail = set(fail or [])
+        self.calls = []
+        self.started = {}
+        self.notes = []
+
+    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None):
+        self.calls.append(
+            {
+                "model_name": model_name,
+                "history": history,
+                "user_content": user_content,
+                "db_session_id": getattr(db_session, "id", None),
+            }
+        )
+        self.started[model_name] = time.perf_counter()
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if model_name in self.fail:
+            raise RuntimeError(f"{model_name} boom")
+        return _Reply(content=f"{model_name} output")
+
+    async def broadcast_note(self, session, db_session, content):
+        self.notes.append({"content": content, "db_session_id": getattr(db_session, "id", None)})
+
+
+def _task(task_id, assignee="Qwen", depends_on=None):
+    return Task(
+        id=task_id,
+        title=f"title {task_id}",
+        assignee=assignee,
+        depends_on=list(depends_on or []),
+        done_when=f"done {task_id}",
+    )
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def test_single_node():
+    async def run():
+        dispatcher = _Dispatcher()
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        results = await executor.run_once([_task("t1", "Qwen")])
+
+        assert len(dispatcher.calls) == 1
+        assert results["t1"].status is TaskStatus.OK
+        assert results["t1"].content == "Qwen output"
+
+    _run(run())
+
+
+def test_dependency_order():
+    async def run():
+        dispatcher = _Dispatcher()
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe", depends_on=["t1"])])
+
+        assert [call["model_name"] for call in dispatcher.calls] == ["Claude", "BugWe"]
+
+    _run(run())
+
+
+def test_parallel_layer():
+    async def run():
+        dispatcher = _Dispatcher(delay=0.05)
+        factory = _SessionFactory()
+        executor = TaskGraphExecutor(dispatcher, _Session(), factory, "goal")
+
+        await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe")])
+
+        assert abs(dispatcher.started["Claude"] - dispatcher.started["BugWe"]) < 0.05
+        assert len(set(call["db_session_id"] for call in dispatcher.calls)) == 2
+
+    _run(run())
+
+
+def test_worker_context_isolation():
+    async def run():
+        dispatcher = _Dispatcher()
+        history = [{"role": "user", "content": "FULL HISTORY SECRET", "sender": "User"}]
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "GLOBAL GOAL", history)
+        tasks = [
+            _task("t1", "Claude"),
+            _task("t2", "BugWe", depends_on=["t1"]),
+            _task("t3", "Codex"),
+        ]
+
+        await executor.run_once(tasks)
+
+        t2_call = next(call for call in dispatcher.calls if call["model_name"] == "BugWe")
+        prompt_text = "\n".join(message["content"] for message in t2_call["history"])
+        assert "GLOBAL GOAL" in prompt_text
+        assert "title t2" in prompt_text
+        assert "done t2" in prompt_text
+        assert "Claude output" in prompt_text
+        assert "FULL HISTORY SECRET" not in prompt_text
+        assert "title t3" not in prompt_text
+        assert "done t3" not in prompt_text
+
+    _run(run())
+
+
+def test_dep_output_injected():
+    async def run():
+        dispatcher = _Dispatcher()
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe", depends_on=["t1"])])
+
+        t2_call = next(call for call in dispatcher.calls if call["model_name"] == "BugWe")
+        assert "Claude output" in "\n".join(message["content"] for message in t2_call["history"])
+
+    _run(run())
+
+
+def test_prior_round_dependency_output_injected():
+    async def run():
+        dispatcher = _Dispatcher()
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+        prior = {
+            "t1": TaskResult(
+                task_id="t1",
+                assignee="Qwen",
+                status=TaskStatus.OK,
+                content="prior round output",
+                artifact=None,
+                deployment=None,
+            )
+        }
+
+        results = await executor.run_once_with_context([_task("t2", depends_on=["t1"])], prior)
+
+        assert results["t2"].status is TaskStatus.OK
+        prompt = "\n".join(message["content"] for message in dispatcher.calls[0]["history"])
+        assert "prior round output" in prompt
+
+    _run(run())
+
+
+def test_task_failure_isolated():
+    async def run():
+        dispatcher = _Dispatcher(fail={"Claude"})
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        results = await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe")])
+
+        assert results["t1"].status is TaskStatus.FAILED
+        assert "boom" in results["t1"].error
+        assert results["t2"].status is TaskStatus.OK
+        assert any(call["model_name"] == "BugWe" for call in dispatcher.calls)
+
+    _run(run())
+
+
+def test_blocked_on_failed_dep():
+    async def run():
+        dispatcher = _Dispatcher(fail={"Claude"})
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        results = await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe", depends_on=["t1"])])
+
+        assert results["t1"].status is TaskStatus.FAILED
+        assert results["t2"].status is TaskStatus.BLOCKED
+        assert [call["model_name"] for call in dispatcher.calls] == ["Claude"]
+
+    _run(run())
+
+
+def test_status_broadcast():
+    async def run():
+        dispatcher = _Dispatcher(fail={"Claude"})
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe", depends_on=["t1"])])
+
+        assert len(dispatcher.notes) == 2
+        assert "failed" in dispatcher.notes[0]["content"]
+        assert "blocked" in dispatcher.notes[1]["content"]
+
+    _run(run())

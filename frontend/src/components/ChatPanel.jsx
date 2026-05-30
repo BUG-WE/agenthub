@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import MessageBubble from './MessageBubble'
 import AttachmentPicker, { uploadFilesAsAttachments } from './AttachmentPicker'
+import FallbackBanner from './FallbackBanner'
 
 function StatusDot({ status }) {
   const map = {
@@ -461,6 +462,7 @@ export default function ChatPanel({
     return onRenameSession(session.id, nextName)
   }
   const lastMsg = session.messages[session.messages.length - 1]
+  const fallbackMessages = session.messages.filter(message => message.kind === 'fallback')
   const isProcessing = session.task_status === 'processing'
   const assistantIsStillEmpty = lastMsg && !lastMsg.isUser && !lastMsg.content && !lastMsg.reasoning && !lastMsg.taskStatus && !lastMsg.artifact && !lastMsg.deployment
   const showSkeleton = isProcessing && (!lastMsg || lastMsg.isUser || assistantIsStillEmpty)
@@ -544,6 +546,14 @@ export default function ChatPanel({
         )}
 
         {/* ── Messages ───────────────────────────────────────────────────────── */}
+        {fallbackMessages.length > 0 && (
+          <div className="border-b border-amber-100 bg-white pt-2">
+            {fallbackMessages.map(message => (
+              <FallbackBanner key={message.id} content={message.content} />
+            ))}
+          </div>
+        )}
+
         {showSearch && (
           <div className="border-b border-[#dee0e3] bg-white px-5 py-3">
             <div className="flex items-center gap-2">
@@ -612,7 +622,7 @@ export default function ChatPanel({
               <p className="text-sm text-slate-400">发送第一条消息开始协作</p>
             </div>
           ) : (
-            session.messages.map(msg => (
+            session.messages.filter(msg => msg.kind !== 'fallback').map(msg => (
               <div
                 key={msg.id}
                 className={`transition-colors duration-500 ${highlightedMessageId === msg.id ? 'bg-[#fff7d6]' : ''}`}

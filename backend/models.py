@@ -40,6 +40,7 @@ class ChatMessage(Base):
     sender: Mapped[str] = mapped_column(String(64), nullable=False)
     avatar: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, default="message")
     is_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     task_status: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     artifact: Mapped[dict | None] = mapped_column(JSON, nullable=True)

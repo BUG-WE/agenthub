@@ -3,6 +3,8 @@ import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import CopyButton from './CopyButton'
 import ReasoningPanel from './ReasoningPanel'
+import NoteBubble from './NoteBubble'
+import TaskPlanPanel from './TaskPlanPanel'
 
 function taskStatusSteps(status) {
   if (!status) return []
@@ -317,6 +319,7 @@ export default function MessageBubble({
 }) {
   const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned } = message
   const artifacts = artifactItems(artifact)
+  const kind = message.kind || 'message'
   // Reasoning is mid-stream when we have think text but the visible body has not started yet.
   const reasoningStreaming = !isUser && !content && Boolean(reasoning)
 
@@ -374,7 +377,11 @@ export default function MessageBubble({
 
         {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={isUser} onJump={onJumpToMessage} />}
 
-        {content && (
+        {kind === 'task_plan' && <TaskPlanPanel content={content} />}
+
+        {kind === 'note' && <NoteBubble content={content} />}
+
+        {kind !== 'task_plan' && kind !== 'note' && content && (
           <div className={`px-3.5 py-2.5 text-[13px] leading-relaxed ${
             isUser
               ? 'bg-[#3370ff] text-white rounded-xl rounded-tr-md'

@@ -44,3 +44,13 @@ agenthub/
 - 单聊：消息直达 Agent，流式回复
 - 群聊：@ 多个 Agent，Orchestrator 拆解任务后链式调度
 - 产物卡片：代码/网页内联展示，右侧抽屉全屏编辑
+
+## 群聊 PM 调度器
+
+群聊调度由 `docs/SCHEDULER_PM_DESIGN.md` 和 `docs/SCHEDULER_PM_TASKBOOK.md` 定义。
+
+- `AGENTHUB_USE_PM_SCHEDULER=true`：默认值，启用 PM 式 TaskPlan/Verdict 调度。
+- `AGENTHUB_USE_PM_SCHEDULER=false`：显式关闭 PM 调度，保留 legacy 群聊链式调度。
+- `AGENTHUB_PM_MAX_ROUNDS=3`：PM 在环返工轮数护栏，默认 3。
+
+PM 调度消息通过 `ChatMessage.kind` 区分：`message`、`task_plan`、`note`、`fallback`。

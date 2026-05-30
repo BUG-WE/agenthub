@@ -90,6 +90,11 @@ def _agent_api_key(agent: Any, default: str = "") -> str:
     return str(_attr(agent, "api_key", "") or _attr(agent, "apiKey", "") or default).strip()
 
 
+def _agent_guided_json(agent: Any) -> dict[str, Any] | None:
+    value = _attr(agent, "guided_json", None) or _attr(agent, "guidedJson", None)
+    return value if isinstance(value, dict) else None
+
+
 def _agent_cli_command(agent: Any) -> str:
     return str(_attr(agent, "command", "") or _attr(agent, "commandPath", "") or _attr(agent, "cli_command", "")).strip()
 
@@ -488,13 +493,17 @@ class OpenAICompatibleAdapter(AgentAdapter):
 
         client = AsyncOpenAI(base_url=_openai_base_url(api_base), api_key=api_key, timeout=self.timeout)
         try:
-            response = await client.chat.completions.create(
-                model=model,
-                messages=_build_openai_messages(messages, agent),
-                stream=True,
-                max_tokens=2048,
-                temperature=0.7,
-            )
+            kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": _build_openai_messages(messages, agent),
+                "stream": True,
+                "max_tokens": 2048,
+                "temperature": 0.7,
+            }
+            guided_json = _agent_guided_json(agent)
+            if guided_json and self.provider == "vllm":
+                kwargs["extra_body"] = {"guided_json": guided_json}
+            response = await client.chat.completions.create(**kwargs)
             # Track think-open state so we can bracket DeepSeek R1 / vLLM
             # reasoning-parser output with `<think>…</think>`. Many newer
             # OpenAI-compatible servers expose chain-of-thought via a separate
@@ -845,13 +854,23 @@ def list_supported_providers() -> list[str]:
     return sorted(_ADAPTERS)
 
 
-async def call_llm_stream(messages: list[Any], model_name: str, agent_override: Any | None = None) -> AsyncIterator[str]:
-    agent = agent_override or get_agent(model_name) or {"name": model_name, "provider": "vllm"}
+async def _stream_with_agent(messages: list[Any], agent: Any) -> AsyncIterator[str]:
     if USE_MOCK:
         adapter = _MOCK_ADAPTER
     else:
         adapter = get_provider_adapter(str(_attr(agent, "provider", "vllm")))
     async for chunk in adapter.stream(messages, agent):
+        yield chunk
+
+
+async def call_llm_stream_for_agent(messages: list[Any], agent: Any) -> AsyncIterator[str]:
+    async for chunk in _stream_with_agent(messages, agent):
+        yield chunk
+
+
+async def call_llm_stream(messages: list[Any], model_name: str) -> AsyncIterator[str]:
+    agent = get_agent(model_name) or {"name": model_name, "provider": "vllm"}
+    async for chunk in _stream_with_agent(messages, agent):
         yield chunk
 
 

@@ -8,11 +8,19 @@ from typing import Any, Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..adapters.openai_adapter import call_llm_stream
-from ..agents.registry import agent_meta_from_custom, get_agent, list_group_agents
+from ..adapters.openai_adapter import call_llm_stream, call_llm_stream_for_agent
+from ..agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent, list_agents, list_group_agents
+from ..database import AsyncSessionLocal
 from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
 from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
+from .pm.compat import parse_plan_json
+from .pm.executor import build_worker_prompt
+from .pm.flags import use_pm_scheduler
+from .pm.scheduler import PMScheduler
+from .pm.schema import Strategy, Task, TaskPlan
+from .pm.validator import ValidationError as PMValidationError
+from .pm.validator import validate_plan
 
 
 class BroadcastManager(Protocol):
@@ -42,6 +50,152 @@ _IMPLICIT_THINKING_PREFIXES: tuple[str, ...] = (
 )
 
 _MENTION_ALL_ALIASES = {"all", "ALL", "All", "全员", "所有人", "大家"}
+_PM_CONTEXT_MESSAGE_LIMIT = 4
+_PM_CONTEXT_CHAR_LIMIT = 500
+_PM_CONTEXT_TOTAL_CHAR_LIMIT = 2400
+_LEGACY_FALLBACK_MESSAGE_LIMIT = 4
+_LEGACY_FALLBACK_CHAR_LIMIT = 800
+_LEGACY_FALLBACK_TOTAL_CHAR_LIMIT = 3200
+_SIMPLE_GREETING_RE = re.compile(
+    r"^\s*(\u4f60\u597d|\u60a8\u597d|\u55e8|\u54c8\u55bd|\u54c8\u5570|\u65e9\u4e0a\u597d|\u4e0b\u5348\u597d|\u665a\u4e0a\u597d|\u5728\u5417|hi|hello|hey|yo)[\s,\u3002\uff0c.!?\uff01\uff1f~\uff5e]*$",
+    re.IGNORECASE,
+)
+
+
+def _use_pm_scheduler() -> bool:
+    return use_pm_scheduler()
+
+
+def _plan_to_json(plan: TaskPlan) -> str:
+    return plan.model_dump_json()
+
+
+def _agent_with_guided_json(agent: Any, schema: dict[str, Any]) -> Any:
+    if agent is None:
+        return None
+    if isinstance(agent, dict):
+        next_agent = dict(agent)
+        next_agent["guided_json"] = schema
+        return next_agent
+    values = {
+        "name": getattr(agent, "name"),
+        "avatar": getattr(agent, "avatar", ""),
+        "description": getattr(agent, "description", ""),
+        "tags": getattr(agent, "tags", None),
+        "provider": getattr(agent, "provider", "vllm"),
+        "model": getattr(agent, "model", ""),
+        "system_prompt": getattr(agent, "system_prompt", ""),
+        "enabled": getattr(agent, "enabled", True),
+        "group_chain": getattr(agent, "group_chain", False),
+        "api_base": getattr(agent, "api_base", ""),
+        "api_key": getattr(agent, "api_key", ""),
+        "custom": getattr(agent, "custom", False),
+        "guided_json": schema,
+    }
+    return values
+
+
+def _agent_with_system_prompt(agent: Any, system_prompt: str) -> Any:
+    if agent is None:
+        return {
+            "name": "Orchestrator",
+            "avatar": avatar_for_sender("Orchestrator"),
+            "provider": "vllm",
+            "system_prompt": system_prompt,
+        }
+    if isinstance(agent, dict):
+        next_agent = dict(agent)
+        next_agent["system_prompt"] = system_prompt
+        return next_agent
+    return {
+        "name": getattr(agent, "name"),
+        "avatar": getattr(agent, "avatar", ""),
+        "description": getattr(agent, "description", ""),
+        "tags": getattr(agent, "tags", None),
+        "provider": getattr(agent, "provider", "vllm"),
+        "model": getattr(agent, "model", ""),
+        "system_prompt": system_prompt,
+        "enabled": getattr(agent, "enabled", True),
+        "group_chain": getattr(agent, "group_chain", False),
+        "api_base": getattr(agent, "api_base", ""),
+        "api_key": getattr(agent, "api_key", ""),
+        "custom": getattr(agent, "custom", False),
+    }
+
+
+def _agent_avatar(agent: Any, fallback_name: str) -> str:
+    if isinstance(agent, dict):
+        return str(agent.get("avatar") or avatar_for_sender(fallback_name))
+    return str(getattr(agent, "avatar", "") or avatar_for_sender(fallback_name))
+
+
+def _trim_prompt_text(content: str, limit: int) -> str:
+    text = str(content or "").strip()
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit].rstrip()}\n...[truncated]"
+
+
+def _is_prompt_noise(content: str) -> bool:
+    stripped = str(content or "").strip()
+    if not stripped:
+        return True
+    lowered = stripped.lower()
+    if lowered.startswith("pm scheduler fallback:"):
+        return True
+    if "maximum context length" in lowered or "badrequesterror" in lowered:
+        return True
+    if stripped.startswith("{") and '"tasks"' in stripped and '"strategy"' in stripped:
+        return True
+    return False
+
+
+def _is_same_user_turn(message: dict[str, Any], user_content: str) -> bool:
+    if message.get("role") != "user":
+        return False
+    normalized = str(user_content or "").strip()
+    return bool(normalized) and str(message.get("content") or "").strip() == normalized
+
+
+def _compact_recent_messages(
+    history: list[dict[str, Any]],
+    user_content: str,
+    *,
+    limit: int,
+    char_limit: int,
+    total_char_limit: int,
+    include_synthetic: bool = False,
+) -> list[dict[str, Any]]:
+    compacted: list[dict[str, Any]] = []
+    total_chars = 0
+    for message in reversed(history):
+        if len(compacted) >= limit or total_chars >= total_char_limit:
+            break
+        if message.get("role") == "system" or _is_same_user_turn(message, user_content):
+            continue
+        if not include_synthetic and str(message.get("kind") or "message") != "message":
+            continue
+        content = str(message.get("content") or "")
+        if _is_prompt_noise(content):
+            continue
+        trimmed = _trim_prompt_text(content, min(char_limit, max(0, total_char_limit - total_chars)))
+        if not trimmed:
+            continue
+        total_chars += len(trimmed)
+        compacted.append(
+            {
+                "role": message.get("role", "assistant"),
+                "content": trimmed,
+                "sender": message.get("sender") or message.get("role") or "unknown",
+                "attachments": message.get("attachments") or [],
+                "kind": message.get("kind") or "message",
+            }
+        )
+    return list(reversed(compacted))
+
+
+def _is_simple_greeting(content: str) -> bool:
+    return bool(_SIMPLE_GREETING_RE.match(str(content or "")))
 
 
 def _looks_like_implicit_thinking(buffer: str) -> bool:
@@ -121,6 +275,17 @@ class AgentDispatcher:
         user_content: str,
         db_session: AsyncSession,
     ) -> None:
+        if not _use_pm_scheduler():
+            return await self._run_group_flow_legacy(session, history, user_content, db_session)
+        return await self._run_group_flow_pm(session, history, user_content, db_session)
+
+    async def _run_group_flow_legacy(
+        self,
+        session: ChatSession,
+        history: list[dict[str, Any]],
+        user_content: str,
+        db_session: AsyncSession,
+    ) -> None:
         prompt_history = self._build_prompt_messages(history, user_content)
         member_names = self._group_member_names(session)
         mentioned_members = self._mentioned_member_names(user_content, ["Orchestrator", *member_names])
@@ -136,6 +301,11 @@ class AgentDispatcher:
                     history=prompt_history,
                     user_content=user_content,
                     db_session=db_session,
+                    agent_override=(
+                        _agent_with_system_prompt(agent_meta, LEGACY_ORCHESTRATOR_SYSTEM_PROMPT)
+                        if member_name == "Orchestrator"
+                        else None
+                    ),
                 )
                 prompt_history = [
                     *prompt_history,
@@ -147,12 +317,14 @@ class AgentDispatcher:
                 ]
             return
 
+        orchestrator_meta = await self._resolve_agent(db_session, "Orchestrator")
         orchestrator = await self._stream_agent_reply(
             session=session,
             model_name="Orchestrator",
             history=prompt_history,
             user_content=user_content,
             db_session=db_session,
+            agent_override=_agent_with_system_prompt(orchestrator_meta, LEGACY_ORCHESTRATOR_SYSTEM_PROMPT),
         )
         prompt_history = [
             *prompt_history,
@@ -185,6 +357,74 @@ class AgentDispatcher:
                 },
             ]
 
+    async def _run_group_flow_pm(
+        self,
+        session: ChatSession,
+        history: list[dict[str, Any]],
+        user_content: str,
+        db_session: AsyncSession,
+    ) -> None:
+        planning_history = self._build_pm_planning_messages(history, user_content)
+        fallback_history = self._build_legacy_fallback_history(history, user_content)
+        member_names = self._group_member_names(session)
+        mentioned_members = self._mentioned_member_names(user_content, ["Orchestrator", *member_names])
+        if mentioned_members:
+            return await self._run_group_flow_legacy(session, history, user_content, db_session)
+
+        try:
+            available_agents = await self._available_agent_names(db_session, session)
+            if _is_simple_greeting(user_content):
+                plan = self._simple_single_plan(user_content, available_agents)
+            else:
+                orchestrator = await self._collect_agent_reply(
+                    model_name="Orchestrator",
+                    history=planning_history,
+                    user_content="",
+                    db_session=db_session,
+                    agent_override=_agent_with_guided_json(await self._resolve_agent(db_session, "Orchestrator"), TaskPlan.model_json_schema()),
+                )
+                plan = parse_plan_json(orchestrator.content)
+            validate_plan(plan, available_agents)
+        except (PMValidationError, ValueError) as exc:
+            await self.broadcast_synthetic(
+                session,
+                db_session,
+                sender="AgentHub",
+                content=f"PM scheduler fallback: {exc}",
+                kind="fallback",
+            )
+            return await self._run_group_flow_legacy(session, fallback_history, user_content, db_session)
+
+        await self.broadcast_synthetic(
+            session,
+            db_session,
+            sender="Orchestrator",
+            content=_plan_to_json(plan),
+            kind="task_plan",
+        )
+
+        if plan.strategy is Strategy.SINGLE:
+            task = plan.tasks[0]
+            await self.broadcast_note(session, db_session, f"PM 决定：直接由 {task.assignee} 处理")
+            prompt = build_worker_prompt(task, plan.goal, {})
+            await self._stream_agent_reply(
+                session=session,
+                model_name=task.assignee,
+                history=prompt,
+                user_content="",
+                db_session=db_session,
+            )
+            return
+
+        scheduler = PMScheduler(
+            dispatcher=self,
+            session=session,
+            session_factory=AsyncSessionLocal,
+            available_agents=available_agents,
+            history=planning_history,
+        )
+        await scheduler.run(plan)
+
     async def _stream_agent_reply(
         self,
         session: ChatSession,
@@ -192,15 +432,16 @@ class AgentDispatcher:
         history: list[dict[str, Any]],
         user_content: str,
         db_session: AsyncSession,
+        agent_override: Any | None = None,
     ) -> _StreamState:
         prompt_messages = self._build_prompt_messages(history, user_content)
         state = _StreamState()
-        agent_meta = await self._resolve_agent(db_session, model_name)
+        agent_meta = agent_override or await self._resolve_agent(db_session, model_name)
 
         message = ChatMessage(
             session_id=session.id,
             sender=model_name,
-            avatar=agent_meta.avatar if agent_meta else avatar_for_sender(model_name),
+            avatar=_agent_avatar(agent_meta, model_name) if agent_meta else avatar_for_sender(model_name),
             content="",
             is_user=False,
             task_status=None,
@@ -223,7 +464,12 @@ class AgentDispatcher:
         # when </think> finally arrives. We decide once on the early prefix.
         raw_buffer = ""
         implicit_mode: bool | None = None
-        async for chunk in call_llm_stream(prompt_messages, model_name, agent_override=agent_meta):
+        stream = (
+            call_llm_stream_for_agent(prompt_messages, agent_meta)
+            if agent_meta is not None
+            else call_llm_stream(prompt_messages, model_name)
+        )
+        async for chunk in stream:
             raw_buffer += chunk
 
             if implicit_mode is None and len(raw_buffer) >= 24:
@@ -262,10 +508,76 @@ class AgentDispatcher:
         state.deployment = message.deployment
         return state
 
+    async def _collect_agent_reply(
+        self,
+        model_name: str,
+        history: list[dict[str, Any]],
+        user_content: str,
+        db_session: AsyncSession,
+        agent_override: Any | None = None,
+    ) -> _StreamState:
+        prompt_messages = self._build_prompt_messages(history, user_content)
+        agent_meta = agent_override or await self._resolve_agent(db_session, model_name)
+        stream = (
+            call_llm_stream_for_agent(prompt_messages, agent_meta)
+            if agent_meta is not None
+            else call_llm_stream(prompt_messages, model_name)
+        )
+
+        raw_buffer = ""
+        async for chunk in stream:
+            raw_buffer += chunk
+
+        parsed = parse_agent_output(raw_buffer)
+        return _StreamState(
+            content=parsed.content,
+            task_status=None,
+            artifact=parsed.artifact,
+            deployment=parsed.deployment,
+        )
+
     async def _broadcast(self, db_session: AsyncSession, session_id: int, payload: dict[str, Any]) -> None:
         if self._manager is None:
             return
         await self._manager.broadcast_session(session_id, payload)
+
+    async def broadcast_synthetic(
+        self,
+        session: ChatSession,
+        db_session: AsyncSession,
+        *,
+        sender: str,
+        content: str,
+        kind: str,
+        avatar: str | None = None,
+    ) -> ChatMessage:
+        message = ChatMessage(
+            session_id=session.id,
+            sender=sender,
+            avatar=avatar or avatar_for_sender(sender),
+            content=content,
+            kind=kind,
+            is_user=False,
+            task_status=None,
+            artifact=None,
+            deployment=None,
+            reasoning=None,
+        )
+        db_session.add(message)
+        await self._touch_session(session, content)
+        await db_session.flush()
+        await self._broadcast(db_session, session.id, serialize_message(message))
+        return message
+
+    async def broadcast_note(self, session: ChatSession, db_session: AsyncSession, content: str) -> ChatMessage:
+        return await self.broadcast_synthetic(
+            session,
+            db_session,
+            sender="AgentHub",
+            content=content,
+            kind="note",
+            avatar=avatar_for_sender("AgentHub"),
+        )
 
     async def _get_session(self, db_session: AsyncSession, session_id: int) -> ChatSession | None:
         return await db_session.get(ChatSession, session_id)
@@ -298,6 +610,7 @@ class AgentDispatcher:
                 "role": "user" if message.is_user else "assistant",
                 "content": content_with_artifact_context(message.content, message.artifact, message.deployment),
                 "sender": message.sender,
+                "kind": message.kind or "message",
                 # Image/file descriptors flow through history so vision-capable
                 # adapters can turn them into multimodal content blocks.
                 "attachments": message.attachments or [],
@@ -305,9 +618,65 @@ class AgentDispatcher:
             for message in result.scalars().all()
         ]
 
+    async def _available_agent_names(self, db_session: AsyncSession, session: ChatSession) -> set[str]:
+        names = {agent.name for agent in list_agents(enabled_only=True)}
+        names.update(name for name in list(session.agents or []) if name)
+        names.add("Orchestrator")
+        result = await db_session.execute(select(CustomAgent.name).where(CustomAgent.enabled.is_(True)))
+        names.update(result.scalars().all())
+        return names
+
+    def _build_pm_planning_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+        recent = _compact_recent_messages(
+            history,
+            user_content,
+            limit=_PM_CONTEXT_MESSAGE_LIMIT,
+            char_limit=_PM_CONTEXT_CHAR_LIMIT,
+            total_char_limit=_PM_CONTEXT_TOTAL_CHAR_LIMIT,
+        )
+        lines = [
+            "Plan the next group-chat response for the current user request.",
+            f"Current user request: {_trim_prompt_text(user_content, 1000) or '(attachment)'}",
+        ]
+        if recent:
+            lines.append("Recent context, summarized and truncated:")
+            for message in recent:
+                sender = message.get("sender") or message.get("role") or "unknown"
+                lines.append(f"- {sender}: {message['content']}")
+        lines.append("Return only TaskPlan JSON. Prefer strategy=\"single\" unless the current request truly needs multiple dependent workers.")
+        return [{"role": "user", "content": "\n".join(lines), "sender": "User"}]
+
+    def _build_legacy_fallback_history(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+        return _compact_recent_messages(
+            history,
+            user_content,
+            limit=_LEGACY_FALLBACK_MESSAGE_LIMIT,
+            char_limit=_LEGACY_FALLBACK_CHAR_LIMIT,
+            total_char_limit=_LEGACY_FALLBACK_TOTAL_CHAR_LIMIT,
+        )
+
+    def _simple_single_plan(self, user_content: str, available_agents: set[str]) -> TaskPlan:
+        assignee = "Qwen" if "Qwen" in available_agents else next((name for name in sorted(available_agents) if name != "Orchestrator"), "Orchestrator")
+        return TaskPlan(
+            version=1,
+            strategy=Strategy.SINGLE,
+            goal=_trim_prompt_text(user_content, 200) or "Respond to the user.",
+            tasks=[
+                Task(
+                    id="t1",
+                    title="Respond conversationally to the user's greeting",
+                    assignee=assignee,
+                    depends_on=[],
+                    done_when="The user receives a concise, friendly reply.",
+                )
+            ],
+        )
+
     def _build_prompt_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
         history = self._with_system_context(history)
         normalized = user_content.strip()
+        if not normalized:
+            return history
         for message in reversed(history):
             if message.get("role") == "user" and str(message.get("content", "")).strip() == normalized:
                 return history
