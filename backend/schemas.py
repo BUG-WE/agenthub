@@ -34,6 +34,21 @@ class MessageArtifactUpdateRequest(BaseModel):
     artifact: dict[str, Any]
 
 
+class MessageUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    pinned: bool | None = None
+
+
+class MessageRegenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    user_message_id: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("user_message_id", "userMessageId"),
+    )
+
+
 class ApplyPatchRequest(BaseModel):
     """Apply a diff artifact against a base artifact in the same session.
 
@@ -68,6 +83,10 @@ class ChatInboundMessage(BaseModel):
     # Allow empty content when the user only attaches files/images.
     content: str = Field(default="")
     attachments: list[dict[str, Any]] = Field(default_factory=list)
+    reply_to_message_id: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("reply_to_message_id", "replyToMessageId"),
+    )
 
     @model_validator(mode="after")
     def require_content_or_attachments(self) -> "ChatInboundMessage":
@@ -153,6 +172,19 @@ def _is_demo_deployment(value: Any) -> bool:
     return isinstance(value, dict) and value.get("url") == "https://preview.agenthub.local/live"
 
 
+def serialize_reply_snapshot(message: Any) -> dict[str, Any]:
+    return {
+        "id": message.id,
+        "sender": message.sender,
+        "avatar": message.avatar,
+        "content": (message.content or "")[:240],
+        "is_user": bool(message.is_user),
+        "has_artifact": bool(message.artifact),
+        "has_attachments": bool(getattr(message, "attachments", None) or []),
+        "created_at": _isoformat(getattr(message, "created_at", None)),
+    }
+
+
 def serialize_session(session: Any, preview: str | None = None) -> dict[str, Any]:
     agents = list(session.agents or [])
     return {
@@ -204,5 +236,9 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "deployment": deployment,
         "attachments": attachments,
         "reasoning": reasoning,
+        "reply_to_message_id": getattr(message, "reply_to_message_id", None),
+        "reply_snapshot": getattr(message, "reply_snapshot", None),
+        "pinned": bool(getattr(message, "pinned", False)),
+        "pinned_at": _isoformat(getattr(message, "pinned_at", None)),
         "created_at": _isoformat(getattr(message, "created_at", None)),
     }

@@ -3,7 +3,7 @@ import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
+import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, regenerateMessage, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessage, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -164,6 +164,10 @@ function normalizeMessage(message) {
     deployment: attachMessageIdToDeployment(message.deployment, message.id),
     attachments: message.attachments || [],
     reasoning: message.reasoning || '',
+    replyToMessageId: message.reply_to_message_id || null,
+    replySnapshot: message.reply_snapshot || null,
+    pinned: Boolean(message.pinned),
+    pinnedAt: message.pinned_at || null,
   }
 }
 
@@ -357,6 +361,22 @@ export default function App() {
       console.error('[WS Error]', data.message, data.detail || data.errors || '')
       const targetId = typeof data.session_id === 'number' ? data.session_id : null
       if (targetId !== null) updateSessionStatus(targetId, 'failed')
+      return
+    }
+
+    if (data.type === 'message_deleted') {
+      const sessionId = data.session_id
+      if (typeof sessionId !== 'number') return
+      setMessagesBySession(prev => {
+        const list = prev[sessionId] || []
+        return { ...prev, [sessionId]: list.filter(message => message.id !== data.id) }
+      })
+      return
+    }
+
+    if (data.type === 'regenerate_started') {
+      const sessionId = data.session_id
+      if (typeof sessionId === 'number') updateSessionStatus(sessionId, 'processing')
       return
     }
 
@@ -697,7 +717,7 @@ export default function App() {
   // The WS dispatch is fire-and-forget. Users can queue multiple prompts on
   // the active session without waiting for the previous one to finish, and
   // they can keep firing tasks on other sessions in parallel via the sidebar.
-  const handleSend = (text, targetSessionId, attachments) => {
+  const handleSend = (text, targetSessionId, attachments, options = {}) => {
     const sessionId = targetSessionId || activeSessionId
     if (!sessionId) return
 
@@ -707,6 +727,9 @@ export default function App() {
     }
     if (attachments && attachments.length > 0) {
       payload.attachments = attachments
+    }
+    if (options.replyToMessageId) {
+      payload.reply_to_message_id = options.replyToMessageId
     }
     const sent = wsSend(payload)
 
@@ -801,6 +824,42 @@ export default function App() {
     if (artifact) {
       setDrawerArtifact({ ...artifact, title: deployment.artifactTitle || artifact.title || `预览 - ${deployment.url}` })
     }
+  }
+
+  const updateCachedMessage = (sessionId, normalizedMessage) => {
+    setMessagesBySession(prev => {
+      const list = prev[sessionId] || []
+      const idx = list.findIndex(message => message.id === normalizedMessage.id)
+      const next = idx >= 0 ? [...list] : [...list, normalizedMessage]
+      if (idx >= 0) next[idx] = normalizedMessage
+      return { ...prev, [sessionId]: next }
+    })
+  }
+
+  const handleTogglePinMessage = async (message) => {
+    if (!activeSessionId || !message?.id) return
+    try {
+      const saved = await updateMessage(message.id, { pinned: !message.pinned })
+      updateCachedMessage(activeSessionId, normalizeMessage(saved))
+    } catch (err) {
+      console.error('Failed to update pinned message:', err)
+    }
+  }
+
+  const handleRegenerateMessage = async (message) => {
+    if (!activeSessionId || !message?.id) return
+    try {
+      updateSessionStatus(activeSessionId, 'processing')
+      await regenerateMessage(activeSessionId, message.id)
+    } catch (err) {
+      console.error('Failed to regenerate message:', err)
+      updateSessionStatus(activeSessionId, 'failed')
+    }
+  }
+
+  const handleSearchMessages = async (sessionId, query, options = {}) => {
+    const data = await fetchMessages(sessionId, { query, pinned: options.pinned })
+    return data.map(normalizeMessage)
   }
 
   const handleUpdateArtifact = async (updated) => {
@@ -903,6 +962,9 @@ export default function App() {
           onReconnect={reconnectWs}
           onRenameSession={handleRenameSessionTo}
           onUpdateGroupMembers={handleUpdateGroupMembers}
+          onTogglePinMessage={handleTogglePinMessage}
+          onRegenerateMessage={handleRegenerateMessage}
+          onSearchMessages={handleSearchMessages}
         />
       )}
       {drawerArtifact && (

@@ -21,8 +21,12 @@ export async function createSession(name, type = 'single', agents = null) {
   return res.json()
 }
 
-export async function fetchMessages(sessionId) {
-  const res = await fetch(`${API_BASE}/sessions/${sessionId}/messages`)
+export async function fetchMessages(sessionId, options = {}) {
+  const params = new URLSearchParams()
+  if (options.query) params.set('query', options.query)
+  if (options.pinned) params.set('pinned', 'true')
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}/messages${suffix}`)
   if (!res.ok) throw new Error(`Failed to fetch messages: ${res.status}`)
   return res.json()
 }
@@ -78,6 +82,32 @@ export async function updateMessageArtifact(messageId, artifact) {
     body: JSON.stringify({ artifact }),
   })
   if (!res.ok) throw new Error(`Failed to update message artifact: ${res.status}`)
+  return res.json()
+}
+
+export async function updateMessage(messageId, updates) {
+  const res = await fetch(`${API_BASE}/messages/${messageId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to update message: ${res.status}`)
+  }
+  return res.json()
+}
+
+export async function regenerateMessage(sessionId, messageId, payload = {}) {
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}/messages/${messageId}/regenerate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}))
+    throw new Error(detail.detail || `Failed to regenerate message: ${res.status}`)
+  }
   return res.json()
 }
 

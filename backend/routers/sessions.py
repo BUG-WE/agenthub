@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agents.registry import list_agents
@@ -13,12 +13,15 @@ from ..models import ChatMessage, ChatSession, CustomAgent
 from ..schemas import (
     ApplyPatchRequest,
     MessageArtifactUpdateRequest,
+    MessageRegenerateRequest,
+    MessageUpdateRequest,
     SessionCreateRequest,
     SessionUpdateRequest,
     avatar_for_sender,
     serialize_message,
     serialize_session,
 )
+from .chat import dispatcher, manager
 from ..services.patches import (
     apply_file_diff,
     hunk_result_to_dict,
@@ -108,13 +111,21 @@ async def create_session(
 @router.get("/sessions/{session_id}/messages")
 async def get_messages(
     session_id: int,
+    query: str = Query(default="", max_length=200),
+    pinned: bool = Query(default=False),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> list[dict[str, Any]]:
     session = await db_session.get(ChatSession, session_id)
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    stmt = select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+    stmt = select(ChatMessage).where(ChatMessage.session_id == session_id)
+    if query.strip():
+        like = f"%{query.strip()}%"
+        stmt = stmt.where(or_(ChatMessage.content.ilike(like), ChatMessage.sender.ilike(like)))
+    if pinned:
+        stmt = stmt.where(ChatMessage.pinned.is_(True))
+    stmt = stmt.order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
     result = await db_session.execute(stmt)
     return [serialize_message(message) for message in result.scalars().all()]
 
@@ -171,12 +182,110 @@ async def update_message_artifact(
     return serialize_message(message)
 
 
+@router.patch("/messages/{message_id}")
+async def update_message(
+    message_id: int,
+    data: MessageUpdateRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    message = await db_session.get(ChatMessage, message_id)
+    if message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    if data.pinned is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No message updates provided")
+
+    message.pinned = data.pinned
+    message.pinned_at = datetime.utcnow() if data.pinned else None
+    await db_session.commit()
+    await db_session.refresh(message)
+    serialized = serialize_message(message)
+    await manager.broadcast_session(message.session_id, serialized)
+    return serialized
+
+
+@router.post("/sessions/{session_id}/messages/{message_id}/regenerate")
+async def regenerate_message(
+    session_id: int,
+    message_id: int,
+    data: MessageRegenerateRequest | None = None,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    session = await db_session.get(ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    target = await db_session.get(ChatMessage, message_id)
+    if target is None or target.session_id != session_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
+    requested_user_id = data.user_message_id if data else None
+    user_message, messages_to_delete = await _messages_to_regenerate(db_session, session_id, target, requested_user_id)
+    removed_ids: list[int] = []
+    for message in messages_to_delete:
+        removed_ids.append(message.id)
+        await db_session.delete(message)
+
+    session.preview = user_message.content[:160] if user_message.content else session.preview
+    session.last_active_at = datetime.utcnow()
+    await db_session.commit()
+
+    for removed_id in removed_ids:
+        await manager.broadcast_session(session_id, {"type": "message_deleted", "session_id": session_id, "id": removed_id})
+    await manager.broadcast_session(session_id, {"type": "regenerate_started", "session_id": session_id, "from_message_id": user_message.id})
+
+    await dispatcher.handle_message(session_id, user_message.content or "", db_session)
+    return {"ok": True, "session_id": session_id, "from_message_id": user_message.id, "removed_message_ids": removed_ids}
+
+
 def _iter_artifact_items(artifact: Any) -> list[dict[str, Any]]:
     if not isinstance(artifact, dict):
         return []
     if artifact.get("type") == "collection" and isinstance(artifact.get("items"), list):
         return [item for item in artifact["items"] if isinstance(item, dict)]
     return [artifact]
+
+
+async def _messages_to_regenerate(
+    db_session: AsyncSession,
+    session_id: int,
+    target: ChatMessage,
+    requested_user_id: int | None = None,
+) -> tuple[ChatMessage, list[ChatMessage]]:
+    user_message: ChatMessage | None = None
+    if target.is_user and requested_user_id is None:
+        user_message = target
+    elif requested_user_id is not None:
+        user_message = await db_session.get(ChatMessage, requested_user_id)
+        if user_message is None or user_message.session_id != session_id or not user_message.is_user:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="user_message_id is invalid for this session")
+    else:
+        stmt = (
+            select(ChatMessage)
+            .where(
+                ChatMessage.session_id == session_id,
+                ChatMessage.is_user.is_(True),
+                ChatMessage.id < target.id,
+            )
+            .order_by(ChatMessage.id.desc())
+            .limit(1)
+        )
+        result = await db_session.execute(stmt)
+        user_message = result.scalar_one_or_none()
+
+    if user_message is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No user message found to regenerate from")
+
+    cutoff_id = user_message.id + 1
+    delete_stmt = (
+        select(ChatMessage)
+        .where(
+            ChatMessage.session_id == session_id,
+            ChatMessage.id >= cutoff_id,
+        )
+        .order_by(ChatMessage.id.asc())
+    )
+    delete_result = await db_session.execute(delete_stmt)
+    return user_message, list(delete_result.scalars().all())
 
 
 def _artifact_body(artifact: dict[str, Any]) -> str:

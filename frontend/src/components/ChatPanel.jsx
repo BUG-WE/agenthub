@@ -5,7 +5,9 @@ import {
   Edit3,
   Info,
   Loader2,
+  Pin,
   Plus,
+  Quote,
   RefreshCcw,
   Search,
   Send,
@@ -282,12 +284,22 @@ export default function ChatPanel({
   onReconnect,
   onRenameSession,
   onUpdateGroupMembers,
+  onTogglePinMessage,
+  onRegenerateMessage,
+  onSearchMessages,
 }) {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState([])
   const [showGroupInfo, setShowGroupInfo] = useState(false)
   const [mentionQuery, setMentionQuery] = useState(null)
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0)
+  const [replyTarget, setReplyTarget] = useState(null)
+  const [showSearch, setShowSearch] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchPinnedOnly, setSearchPinnedOnly] = useState(false)
+  const [searchResults, setSearchResults] = useState([])
+  const [searching, setSearching] = useState(false)
+  const [highlightedMessageId, setHighlightedMessageId] = useState(null)
   const inputRef = useRef(null)
   const bottomRef = useRef(null)
 
@@ -302,6 +314,11 @@ export default function ChatPanel({
     setShowGroupInfo(false)
     setMentionQuery(null)
     setMentionActiveIndex(0)
+    setReplyTarget(null)
+    setSearchQuery('')
+    setSearchResults([])
+    setSearchPinnedOnly(false)
+    setHighlightedMessageId(null)
   }, [session?.id])
 
   const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
@@ -331,10 +348,39 @@ export default function ChatPanel({
 
   const handleSend = () => {
     if (!canSend) return
-    onSend(input.trim(), null, attachments)
+    onSend(input.trim(), null, attachments, {
+      replyToMessageId: replyTarget?.id,
+    })
     setInput('')
     setAttachments([])
     setMentionQuery(null)
+    setReplyTarget(null)
+  }
+
+  const jumpToMessage = (messageId) => {
+    if (!messageId) return
+    document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightedMessageId(messageId)
+    window.setTimeout(() => setHighlightedMessageId(current => current === messageId ? null : current), 1600)
+  }
+
+  const runSearch = async (nextQuery = searchQuery, nextPinnedOnly = searchPinnedOnly) => {
+    if (!session?.id || !onSearchMessages) return
+    const query = nextQuery.trim()
+    if (!query && !nextPinnedOnly) {
+      setSearchResults([])
+      return
+    }
+    setSearching(true)
+    try {
+      const results = await onSearchMessages(session.id, query, { pinned: nextPinnedOnly })
+      setSearchResults(results)
+    } catch (err) {
+      console.error('Search messages failed:', err)
+      setSearchResults([])
+    } finally {
+      setSearching(false)
+    }
   }
 
   // Paste an image straight from clipboard (e.g. snipping tool) — feels native
@@ -452,7 +498,19 @@ export default function ChatPanel({
               </div>
             </div>
             {isGroup && (
-              <button
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowSearch(prev => !prev)}
+                  className={`p-2 rounded-lg border transition-all shrink-0 ${
+                    showSearch
+                      ? 'border-[#3370ff] bg-[#e4edff] text-[#3370ff]'
+                      : 'border-[#dee0e3] bg-white text-slate-400 hover:border-[#3370ff] hover:text-[#3370ff]'
+                  }`}
+                  title="搜索消息"
+                >
+                  <Search size={16} />
+                </button>
+                <button
                 onClick={() => setShowGroupInfo(prev => !prev)}
                 className={`p-2 rounded-lg border transition-all shrink-0 ${
                   showGroupInfo
@@ -462,7 +520,8 @@ export default function ChatPanel({
                 title="群信息"
               >
                 <Info size={16} />
-              </button>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -484,6 +543,68 @@ export default function ChatPanel({
         )}
 
         {/* ── Messages ───────────────────────────────────────────────────────── */}
+        {showSearch && (
+          <div className="border-b border-[#dee0e3] bg-white px-5 py-3">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={searchQuery}
+                  onChange={event => {
+                    const value = event.target.value
+                    setSearchQuery(value)
+                    runSearch(value, searchPinnedOnly)
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') runSearch()
+                  }}
+                  placeholder="搜索群聊消息"
+                  className="w-full rounded-lg border border-[#dee0e3] bg-[#f8f9fb] py-2 pl-8 pr-3 text-[13px] text-slate-700 outline-none focus:border-[#3370ff] focus:ring-1 focus:ring-blue-100"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !searchPinnedOnly
+                  setSearchPinnedOnly(next)
+                  runSearch(searchQuery, next)
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-medium ${
+                  searchPinnedOnly
+                    ? 'border-[#3370ff] bg-[#e4edff] text-[#3370ff]'
+                    : 'border-[#dee0e3] bg-white text-slate-500 hover:border-[#3370ff] hover:text-[#3370ff]'
+                }`}
+              >
+                <Pin size={13} />
+                Pin
+              </button>
+              {searching && <Loader2 size={15} className="animate-spin text-slate-400" />}
+            </div>
+            {(searchResults.length > 0 || searchQuery.trim() || searchPinnedOnly) && (
+              <div className="mt-2 max-h-[180px] overflow-y-auto rounded-lg border border-[#dee0e3] bg-[#fafbfc]">
+                {searchResults.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-[12px] text-slate-400">没有匹配消息</div>
+                ) : (
+                  searchResults.map(result => (
+                    <button
+                      key={result.id}
+                      type="button"
+                      onClick={() => jumpToMessage(result.id)}
+                      className="w-full border-b border-[#eef0f3] px-3 py-2 text-left last:border-b-0 hover:bg-white"
+                    >
+                      <div className="flex items-center gap-2 text-[12px] font-medium text-slate-600">
+                        {result.pinned && <Pin size={11} className="text-[#3370ff]" />}
+                        <span>{result.sender}</span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[12px] text-slate-400">{result.content || '[产物/附件]'}</div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto py-4 space-y-1">
           {session.messages.length === 0 ? (
             <div className="flex items-center justify-center h-full">
@@ -491,12 +612,23 @@ export default function ChatPanel({
             </div>
           ) : (
             session.messages.map(msg => (
-              <MessageBubble
+              <div
                 key={msg.id}
-                message={msg}
-                onOpenArtifact={onOpenArtifact}
-                onOpenPreview={onOpenPreview}
-              />
+                className={`transition-colors duration-500 ${highlightedMessageId === msg.id ? 'bg-[#fff7d6]' : ''}`}
+              >
+                <MessageBubble
+                  message={msg}
+                  onOpenArtifact={onOpenArtifact}
+                  onOpenPreview={onOpenPreview}
+                  onReply={(message) => {
+                    setReplyTarget(message)
+                    inputRef.current?.focus()
+                  }}
+                  onTogglePin={onTogglePinMessage}
+                  onRegenerate={onRegenerateMessage}
+                  onJumpToMessage={jumpToMessage}
+                />
+              </div>
             ))
           )}
           {showSkeleton && <TypingSkeleton />}
@@ -506,6 +638,23 @@ export default function ChatPanel({
         {/* ── Input bar ──────────────────────────────────────────────────────── */}
         <div className="px-4 py-3 bg-white border-t border-[#dee0e3] shrink-0">
           <div className="bg-[#f5f6f7] rounded-xl px-3 py-2 border border-[#dee0e3] focus-within:border-[#3370ff] focus-within:ring-2 focus-within:ring-blue-100 transition-all">
+            {replyTarget && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-[#dee0e3] bg-white px-3 py-2">
+                <Quote size={13} className="shrink-0 text-[#3370ff]" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-medium text-[#3370ff]">回复 {replyTarget.sender}</div>
+                  <div className="truncate text-[12px] text-slate-500">{replyTarget.content || '[产物/附件]'}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyTarget(null)}
+                  className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  title="取消回复"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
             <AttachmentPicker
               attachments={attachments}
               onChange={setAttachments}

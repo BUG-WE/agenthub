@@ -53,6 +53,14 @@ async def init_db() -> None:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN attachments JSON"))
             if message_columns and "reasoning" not in message_columns:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN reasoning TEXT"))
+            if message_columns and "reply_to_message_id" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN reply_to_message_id INTEGER"))
+            if message_columns and "reply_snapshot" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN reply_snapshot JSON"))
+            if message_columns and "pinned" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN pinned BOOLEAN NOT NULL DEFAULT 0"))
+            if message_columns and "pinned_at" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN pinned_at DATETIME"))
 
 
 async def close_db() -> None:

@@ -1,4 +1,4 @@
-import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2 } from 'lucide-react'
+import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import CopyButton from './CopyButton'
@@ -155,6 +155,34 @@ function ArtifactCard({ artifact, onOpen }) {
   )
 }
 
+function messagePlainText(message) {
+  return [
+    message?.content || '',
+    ...(artifactItems(message?.artifact).map(item => artifactBody(item))),
+  ].filter(Boolean).join('\n\n')
+}
+
+function ReplyPreview({ snapshot, isUser, onJump }) {
+  if (!snapshot) return null
+  const preview = snapshot.content || (snapshot.has_artifact ? '[产物]' : snapshot.has_attachments ? '[附件]' : '')
+  return (
+    <button
+      type="button"
+      onClick={() => onJump?.(snapshot.id)}
+      className={`max-w-full rounded-lg border-l-2 px-3 py-1.5 text-left transition-colors ${
+        isUser
+          ? 'bg-white/10 border-white/50 text-white/80 hover:bg-white/15'
+          : 'bg-slate-50 border-[#3370ff] text-slate-500 hover:bg-slate-100'
+      }`}
+    >
+      <div className={`text-[11px] font-medium ${isUser ? 'text-white/85' : 'text-[#3370ff]'}`}>
+        回复 {snapshot.sender}
+      </div>
+      <div className="mt-0.5 line-clamp-2 text-[11px] leading-4">{preview}</div>
+    </button>
+  )
+}
+
 function DeploymentCard({ deployment, onOpen }) {
   const inline = deployment.inline || !deployment.url
   return (
@@ -249,14 +277,22 @@ function AttachmentList({ attachments, isUser }) {
   )
 }
 
-export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }) {
-  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning } = message
+export default function MessageBubble({
+  message,
+  onOpenArtifact,
+  onOpenPreview,
+  onReply,
+  onTogglePin,
+  onRegenerate,
+  onJumpToMessage,
+}) {
+  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned } = message
   const artifacts = artifactItems(artifact)
   // Reasoning is mid-stream when we have think text but the visible body has not started yet.
   const reasoningStreaming = !isUser && !content && Boolean(reasoning)
 
   return (
-    <div className={`flex gap-2.5 px-5 py-1.5 ${isUser ? 'flex-row-reverse' : ''}`}>
+    <div id={`message-${message.id}`} className={`group/message flex gap-2.5 px-5 py-1.5 scroll-mt-20 ${isUser ? 'flex-row-reverse' : ''}`}>
       <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-[15px] shrink-0 mt-0.5 ${
         isUser
           ? 'bg-[#3370ff] text-white shadow-sm'
@@ -276,6 +312,38 @@ export default function MessageBubble({ message, onOpenArtifact, onOpenPreview }
         )}
 
         <AttachmentList attachments={attachments} isUser={isUser} />
+
+        <div className={`flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100 ${isUser ? 'flex-row-reverse' : ''}`}>
+          <button
+            type="button"
+            onClick={() => onReply?.(message)}
+            className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#3370ff]"
+            title="回复"
+          >
+            <Quote size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onTogglePin?.(message)}
+            className={`rounded-md p-1 hover:bg-white ${pinned ? 'text-[#3370ff]' : 'text-slate-400 hover:text-[#3370ff]'}`}
+            title={pinned ? '取消 Pin' : 'Pin'}
+          >
+            {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+          </button>
+          {!isUser && (
+            <button
+              type="button"
+              onClick={() => onRegenerate?.(message)}
+              className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#3370ff]"
+              title="重新生成"
+            >
+              <RotateCcw size={13} />
+            </button>
+          )}
+          <CopyButton text={() => messagePlainText(message)} title="复制消息" />
+        </div>
+
+        {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={isUser} onJump={onJumpToMessage} />}
 
         {content && (
           <div className={`px-3.5 py-2.5 text-[13px] leading-relaxed ${

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from ..database import AsyncSessionLocal
 from ..models import ChatMessage, ChatSession
-from ..schemas import ChatInboundMessage, avatar_for_sender, serialize_message
+from ..schemas import ChatInboundMessage, avatar_for_sender, serialize_message, serialize_reply_snapshot
 from ..services.dispatcher import AgentDispatcher
 
 router = APIRouter()
@@ -115,12 +115,20 @@ async def _persist_user_message(
     session_id: int,
     content: str,
     attachments: list[dict[str, Any]] | None = None,
+    reply_to_message_id: int | None = None,
 ) -> ChatSession | None:
     """Insert the user message and return the session row for downstream broadcast."""
     async with AsyncSessionLocal() as db_session:
         session = await db_session.get(ChatSession, session_id)
         if session is None:
             return None
+
+        reply_snapshot = None
+        if reply_to_message_id is not None:
+            replied = await db_session.get(ChatMessage, reply_to_message_id)
+            if replied is None or replied.session_id != session_id:
+                raise ValueError("reply_to_message_id is invalid for this session")
+            reply_snapshot = serialize_reply_snapshot(replied)
 
         user_message = ChatMessage(
             session_id=session_id,
@@ -129,6 +137,8 @@ async def _persist_user_message(
             content=content,
             is_user=True,
             attachments=attachments or None,
+            reply_to_message_id=reply_to_message_id,
+            reply_snapshot=reply_snapshot,
         )
         db_session.add(user_message)
         # Preview text falls back to attachment summary when the user only sent files.
@@ -242,7 +252,16 @@ async def websocket_endpoint(websocket: WebSocket, session_id: int | None = None
             # Make sure this connection is subscribed before broadcast/dispatch.
             manager.subscribe(websocket, active_session_id)
 
-            session = await _persist_user_message(active_session_id, content, attachments)
+            try:
+                session = await _persist_user_message(
+                    active_session_id,
+                    content,
+                    attachments,
+                    inbound.reply_to_message_id,
+                )
+            except ValueError as exc:
+                await _send_error(websocket, str(exc), session_id=active_session_id)
+                continue
             if session is None:
                 await _send_error(websocket, "Session not found", session_id=active_session_id)
                 continue
