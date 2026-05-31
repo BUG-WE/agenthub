@@ -466,16 +466,22 @@ export default function AgentDashboard({
                   <span>底层模型</span>
                   <span className="truncate text-slate-700">{agent.model || '默认'}</span>
                 </div>
-                <div className="flex justify-between gap-3">
-                  <span>分组</span>
-                  <span className="truncate text-slate-700">{(agent.tags || []).slice(0, 3).join(' / ') || '未设置'}</span>
+                <div className="flex items-start justify-between gap-3">
+                  <span>标签</span>
+                  <div className="flex max-w-[220px] flex-wrap justify-end gap-1">
+                    {(agent.tags || []).length ? (agent.tags || []).slice(0, 6).map(tag => (
+                      <span key={tag} className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                        {tag}
+                      </span>
+                    )) : <span className="text-slate-400">未设置</span>}
+                  </div>
                 </div>
                 <div className="flex justify-between gap-3">
                   <span>群聊</span>
                   <span className="truncate text-slate-700">{formatNumber(groupChatCount)} 个</span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span>分组数</span>
+                  <span>标签数</span>
                   <span className="truncate text-slate-700">{formatNumber(groupCount)} 个</span>
                 </div>
               </div>

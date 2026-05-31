@@ -21,7 +21,7 @@ function parseInline(text, isUser) {
         <code
           key={`${match.index}-code`}
           className={`rounded px-1 py-0.5 font-mono text-[12px] ${
-            isUser ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
+            isUser ? 'bg-black/5 text-[#1f1f1f]' : 'bg-[#eeeeef] text-[#1f1f1f]'
           }`}
         >
           {token.slice(1, -1)}
@@ -53,10 +53,24 @@ function parseInline(text, isUser) {
 }
 
 function splitInlineLines(text, isUser) {
-  return text.split('\n').flatMap((line, index, lines) => {
+  return String(text || '').replace(/<br\s*\/?>/gi, '\n').split('\n').flatMap((line, index, lines) => {
     const content = parseInline(line, isUser)
     return index < lines.length - 1 ? [content, <br key={`br-${index}`} />] : [content]
   })
+}
+
+function isTableRow(line) {
+  const trimmed = line.trim()
+  return trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.slice(1, -1).includes('|')
+}
+
+function isTableDivider(line) {
+  if (!isTableRow(line)) return false
+  return splitTableRow(line).every(cell => /^:?-{3,}:?$/.test(cell.trim()))
+}
+
+function splitTableRow(line) {
+  return line.trim().slice(1, -1).split('|').map(cell => cell.trim())
 }
 
 function parseBlocks(content) {
@@ -89,6 +103,7 @@ function parseTextBlocks(text) {
   const blocks = []
   let paragraph = []
   let list = null
+  let i = 0
 
   const flushParagraph = () => {
     if (!paragraph.length) return
@@ -102,18 +117,44 @@ function parseTextBlocks(text) {
     list = null
   }
 
-  for (const line of lines) {
+  while (i < lines.length) {
+    const line = lines[i]
     if (!line.trim()) {
       flushParagraph()
       flushList()
+      i += 1
       continue
     }
 
-    const heading = line.match(/^(#{1,3})\s+(.+)$/)
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      flushParagraph()
+      flushList()
+      blocks.push({ type: 'hr' })
+      i += 1
+      continue
+    }
+
+    if (isTableRow(line) && isTableDivider(lines[i + 1] || '')) {
+      flushParagraph()
+      flushList()
+      const header = splitTableRow(line)
+      i += 2
+      const rows = []
+      while (i < lines.length && isTableRow(lines[i])) {
+        const cells = splitTableRow(lines[i])
+        rows.push(header.map((_, cellIndex) => cells[cellIndex] || ''))
+        i += 1
+      }
+      blocks.push({ type: 'table', header, rows })
+      continue
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.+)$/)
     if (heading) {
       flushParagraph()
       flushList()
       blocks.push({ type: 'heading', level: heading[1].length, text: heading[2] })
+      i += 1
       continue
     }
 
@@ -127,6 +168,7 @@ function parseTextBlocks(text) {
         list = { type: 'list', kind, items: [] }
       }
       list.items.push((unordered || ordered)[1])
+      i += 1
       continue
     }
 
@@ -135,11 +177,13 @@ function parseTextBlocks(text) {
       flushParagraph()
       flushList()
       blocks.push({ type: 'quote', text: quote[1] })
+      i += 1
       continue
     }
 
     flushList()
     paragraph.push(line)
+    i += 1
   }
 
   flushParagraph()
@@ -149,27 +193,27 @@ function parseTextBlocks(text) {
 
 export default function MarkdownMessage({ content, isUser = false }) {
   const blocks = parseBlocks(content)
-  const textColor = isUser ? 'text-white' : 'text-slate-700'
+  const textColor = 'text-[#1f1f1f]'
 
   return (
-    <div className={`space-y-2 ${textColor}`}>
+    <div className={`space-y-4 ${textColor}`}>
       {blocks.map((block, index) => {
         if (block.type === 'code') {
           return (
-            <div key={index} className="group relative overflow-hidden rounded-lg border border-black/10 bg-slate-950">
-              <div className="flex items-center justify-between border-b border-white/10 px-3 py-1">
-                <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+            <div key={index} className="group relative overflow-hidden rounded-lg bg-[#e9e7e8]">
+              <div className="flex items-center justify-between px-3 py-2">
+                <span className="text-[12px] text-slate-500">
                   {block.language || 'text'}
                 </span>
                 <CopyButton
                   text={block.code}
-                  variant="pill"
+                  variant="compact"
                   size={11}
                   label="复制"
-                  className="!py-0.5 !text-[10px]"
+                  className="!py-0.5 !text-[11px]"
                 />
               </div>
-              <pre className="overflow-x-auto p-3 text-[12px] leading-5 text-slate-100">
+              <pre className="overflow-x-auto px-3 pb-3 text-[13px] leading-6 text-[#1f1f1f]">
                 <code>{block.code}</code>
               </pre>
             </div>
@@ -177,18 +221,28 @@ export default function MarkdownMessage({ content, isUser = false }) {
         }
 
         if (block.type === 'heading') {
-          const size = block.level === 1 ? 'text-[16px]' : block.level === 2 ? 'text-[15px]' : 'text-[14px]'
+          const size = block.level === 1
+            ? 'text-[20px]'
+            : block.level === 2
+              ? 'text-[18px]'
+              : block.level === 3
+                ? 'text-[16px]'
+                : 'text-[15px]'
           return (
-            <div key={index} className={`${size} font-semibold leading-snug`}>
+            <div key={index} className={`${size} font-semibold leading-snug text-[#1f1f1f]`}>
               {parseInline(block.text, isUser)}
             </div>
           )
         }
 
+        if (block.type === 'hr') {
+          return <hr key={index} className="border-0 border-t border-[#ececec]" />
+        }
+
         if (block.type === 'list') {
           const ListTag = block.kind
           return (
-            <ListTag key={index} className={`pl-5 ${block.kind === 'ol' ? 'list-decimal' : 'list-disc'} space-y-1`}>
+            <ListTag key={index} className={`pl-6 ${block.kind === 'ol' ? 'list-decimal' : 'list-disc'} space-y-2`}>
               {block.items.map((item, itemIndex) => (
                 <li key={itemIndex}>{parseInline(item, isUser)}</li>
               ))}
@@ -196,11 +250,40 @@ export default function MarkdownMessage({ content, isUser = false }) {
           )
         }
 
+        if (block.type === 'table') {
+          return (
+            <div key={index} className="overflow-x-auto rounded-lg border border-[#ececec]">
+              <table className="min-w-full border-collapse text-left text-[13px] leading-6">
+                <thead className="bg-[#f4f4f5] text-[#1f1f1f]">
+                  <tr>
+                    {block.header.map((cell, cellIndex) => (
+                      <th key={cellIndex} className="border-b border-[#ececec] px-3 py-2 font-semibold align-top">
+                        {splitInlineLines(cell, isUser)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="border-b border-[#f1f1f2] last:border-b-0">
+                      {row.map((cell, cellIndex) => (
+                        <td key={cellIndex} className="min-w-[160px] px-3 py-2 align-top text-slate-700">
+                          {splitInlineLines(cell, isUser)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+
         if (block.type === 'quote') {
           return (
             <blockquote
               key={index}
-              className={`border-l-2 pl-3 ${isUser ? 'border-white/40 text-white/90' : 'border-slate-300 text-slate-500'}`}
+              className="border-l-2 border-slate-300 pl-3 text-slate-600"
             >
               {parseInline(block.text, isUser)}
             </blockquote>

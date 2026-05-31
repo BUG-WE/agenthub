@@ -36,7 +36,8 @@ export default function AgentPicker({ onSelect, onClose }) {
   const filtered = search.trim()
     ? agents.filter(a =>
         a.name.toLowerCase().includes(search.toLowerCase()) ||
-        a.description.toLowerCase().includes(search.toLowerCase())
+        a.description.toLowerCase().includes(search.toLowerCase()) ||
+        (a.tags || []).some(tag => tag.toLowerCase().includes(search.toLowerCase()))
       )
     : agents
 
@@ -105,6 +106,15 @@ export default function AgentPicker({ onSelect, onClose }) {
                     </span>
                   </div>
                   <p className="text-xs text-gray-400 mt-0.5 truncate">{agent.description}</p>
+                  {(agent.tags || []).length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {(agent.tags || []).slice(0, 3).map(tag => (
+                        <span key={tag} className="rounded-md border border-gray-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-500">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Arrow hint */}

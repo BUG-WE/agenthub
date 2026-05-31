@@ -19,6 +19,7 @@ import {
 import MessageBubble from './MessageBubble'
 import AttachmentPicker, { uploadFilesAsAttachments } from './AttachmentPicker'
 import FallbackBanner from './FallbackBanner'
+import SchedulerSidebar from './SchedulerSidebar'
 
 function StatusDot({ status }) {
   const map = {
@@ -49,6 +50,44 @@ function TypingSkeleton() {
       </div>
     </div>
   )
+}
+
+function parseTaskPlanMessage(message) {
+  if (!message?.content) return null
+  try {
+    return JSON.parse(message.content)
+  } catch {
+    return null
+  }
+}
+
+function buildPlanWorkerMessageIds(messages, planMessage) {
+  const plan = parseTaskPlanMessage(planMessage)
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+  if (!planMessage || plan?.strategy !== 'plan' || tasks.length < 2) return new Set()
+
+  const planIndex = messages.findIndex(message => message.id === planMessage.id)
+  if (planIndex < 0) return new Set()
+
+  const assignees = new Set(tasks.map(task => (task.assignee || '').trim()).filter(Boolean))
+  const workerMessageIds = new Set()
+  for (const message of messages.slice(planIndex + 1)) {
+    if (message.kind === 'task_plan' || message.isUser) break
+    const kind = message.kind || 'message'
+    if (kind !== 'message') continue
+    if (assignees.has((message.sender || '').trim())) workerMessageIds.add(message.id)
+  }
+  return workerMessageIds
+}
+
+function shouldHideSingleDecisionNote(message, index, messages) {
+  if (message.kind !== 'note' || !/^PM 决定：直接由 .+ 处理$/.test(message.content || '')) {
+    return false
+  }
+  const previous = messages[index - 1]
+  if (!previous || previous.kind !== 'task_plan') return false
+  const plan = parseTaskPlanMessage(previous)
+  return plan?.strategy === 'single' && Array.isArray(plan.tasks) && plan.tasks.length === 1
 }
 
 function GroupInfoDrawer({ session, agents, members, onClose, onRename, onUpdateMembers }) {
@@ -463,6 +502,14 @@ export default function ChatPanel({
   }
   const lastMsg = session.messages[session.messages.length - 1]
   const fallbackMessages = session.messages.filter(message => message.kind === 'fallback')
+  const latestTaskPlanMessage = [...session.messages].reverse().find(message => message.kind === 'task_plan') || null
+  const planWorkerMessageIds = buildPlanWorkerMessageIds(session.messages, latestTaskPlanMessage)
+  const visibleMessages = session.messages.filter((message, index, messages) => {
+    if (message.kind === 'fallback') return false
+    if (message.kind === 'task_plan') return false
+    if (shouldHideSingleDecisionNote(message, index, messages)) return false
+    return true
+  })
   const isProcessing = session.task_status === 'processing'
   const assistantIsStillEmpty = lastMsg && !lastMsg.isUser && !lastMsg.content && !lastMsg.reasoning && !lastMsg.taskStatus && !lastMsg.artifact && !lastMsg.deployment
   const showSkeleton = isProcessing && (!lastMsg || lastMsg.isUser || assistantIsStillEmpty)
@@ -616,19 +663,20 @@ export default function ChatPanel({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto py-4 space-y-1">
+        <div className="flex-1 overflow-y-auto py-4 space-y-0.5">
           {session.messages.length === 0 ? (
             <div className="flex items-center justify-center h-full">
               <p className="text-sm text-slate-400">发送第一条消息开始协作</p>
             </div>
           ) : (
-            session.messages.filter(msg => msg.kind !== 'fallback').map(msg => (
+            visibleMessages.map(msg => (
               <div
                 key={msg.id}
                 className={`transition-colors duration-500 ${highlightedMessageId === msg.id ? 'bg-[#fff7d6]' : ''}`}
               >
                 <MessageBubble
                   message={msg}
+                  defaultCollapsed={planWorkerMessageIds.has(msg.id)}
                   onOpenArtifact={onOpenArtifact}
                   onOpenPreview={onOpenPreview}
                   onReply={(message) => {
@@ -758,6 +806,7 @@ export default function ChatPanel({
           onUpdateMembers={updateGroupMembers}
         />
       )}
+      {isGroup && !showGroupInfo && <SchedulerSidebar planMessage={latestTaskPlanMessage} />}
     </div>
   )
 }

@@ -1,10 +1,10 @@
-import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import CopyButton from './CopyButton'
 import ReasoningPanel from './ReasoningPanel'
 import NoteBubble from './NoteBubble'
-import TaskPlanPanel from './TaskPlanPanel'
 
 function taskStatusSteps(status) {
   if (!status) return []
@@ -310,6 +310,7 @@ function AttachmentList({ attachments, isUser }) {
 
 export default function MessageBubble({
   message,
+  defaultCollapsed = false,
   onOpenArtifact,
   onOpenPreview,
   onReply,
@@ -320,11 +321,124 @@ export default function MessageBubble({
   const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned } = message
   const artifacts = artifactItems(artifact)
   const kind = message.kind || 'message'
+  const isSystemKind = kind === 'task_plan' || kind === 'note'
+  const [collapsed, setCollapsed] = useState(Boolean(defaultCollapsed))
   // Reasoning is mid-stream when we have think text but the visible body has not started yet.
   const reasoningStreaming = !isUser && !content && Boolean(reasoning)
 
+  useEffect(() => {
+    setCollapsed(Boolean(defaultCollapsed))
+  }, [message.id, defaultCollapsed])
+
+  if (isSystemKind) {
+    return (
+      <div id={`message-${message.id}`} className="group/message px-5 py-1 scroll-mt-20">
+        <div className="ml-[38px] max-w-[72%]">
+          {kind === 'task_plan' && null}
+          {kind === 'note' && <NoteBubble content={content} />}
+        </div>
+      </div>
+    )
+  }
+
+  if (!isUser) {
+    const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()
+    const showCollapsedBody = defaultCollapsed && collapsed
+
+    return (
+      <div id={`message-${message.id}`} className="group/message px-6 py-3 scroll-mt-20">
+        <div className="mx-auto flex max-w-[840px] gap-3">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#ececec] bg-white text-[16px] shadow-sm">
+            <span className="leading-none">{avatar}</span>
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-3">
+            <div className="flex items-center gap-2 text-[12px] font-medium text-slate-500">
+              <span>{sender}</span>
+              {defaultCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setCollapsed(value => !value)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  {collapsed ? '展开' : '收起'}
+                </button>
+              )}
+            </div>
+
+            {showCollapsedBody && (
+              <button
+                type="button"
+                onClick={() => setCollapsed(false)}
+                className="flex w-full max-w-[760px] items-center gap-2 rounded-lg border border-[#ececec] bg-white px-3 py-2 text-left text-[13px] leading-5 text-slate-500 hover:bg-[#f8f9fb]"
+              >
+                <ChevronRight size={14} className="shrink-0 text-slate-400" />
+                <span className="line-clamp-2">
+                  {collapsePreview || (reasoningStreaming ? '正在思考...' : '已折叠该成员回复')}
+                </span>
+              </button>
+            )}
+
+            {!showCollapsedBody && (reasoning || reasoningStreaming) && (
+              <ReasoningPanel reasoning={reasoning} streaming={reasoningStreaming} />
+            )}
+
+            {!showCollapsedBody && replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={false} onJump={onJumpToMessage} />}
+
+            {!showCollapsedBody && content && (
+              <div className="text-[15px] leading-7 text-[#1f1f1f]">
+                <MarkdownMessage content={content} isUser={false} />
+              </div>
+            )}
+
+            {!showCollapsedBody && <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
+              <button
+                type="button"
+                onClick={() => onReply?.(message)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                title="回复"
+              >
+                <Quote size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onTogglePin?.(message)}
+                className={`rounded-md p-1 hover:bg-slate-100 ${pinned ? 'text-slate-700' : 'text-slate-400 hover:text-slate-600'}`}
+                title={pinned ? '取消 Pin' : 'Pin'}
+              >
+                {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onRegenerate?.(message)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                title="重新生成"
+              >
+                <RotateCcw size={13} />
+              </button>
+              <CopyButton text={() => messagePlainText(message)} title="复制消息" />
+            </div>}
+
+            {!showCollapsedBody && taskStatus && <TaskStatusCard status={taskStatus} />}
+            {!showCollapsedBody && artifacts.map((item, index) => (
+              <ArtifactCard
+                key={item.id || `${item.title || item.type}-${index}`}
+                artifact={item}
+                onOpen={() => onOpenArtifact(item)}
+              />
+            ))}
+            {!showCollapsedBody && deployment && !(deployment.inline || !deployment.url) && (
+              <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div id={`message-${message.id}`} className={`group/message flex gap-2.5 px-5 py-1.5 scroll-mt-20 ${isUser ? 'flex-row-reverse' : ''}`}>
+    <div id={`message-${message.id}`} className="group/message flex flex-row-reverse gap-2.5 px-6 py-2 scroll-mt-20">
       <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-[15px] shrink-0 mt-0.5 ${
         isUser
           ? 'bg-[#3370ff] text-white shadow-sm'
@@ -333,19 +447,11 @@ export default function MessageBubble({
         <span className="leading-none">{avatar}</span>
       </div>
 
-      <div className={`max-w-[72%] space-y-2 flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
-        {!isUser && (
-          <div className="ml-1 flex flex-col gap-1">
-            <div className="text-[11px] font-medium text-slate-500">{sender}</div>
-            {(reasoning || reasoningStreaming) && (
-              <ReasoningPanel reasoning={reasoning} streaming={reasoningStreaming} />
-            )}
-          </div>
-        )}
+      <div className="flex max-w-[640px] flex-col items-end space-y-1.5">
 
         <AttachmentList attachments={attachments} isUser={isUser} />
 
-        <div className={`flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100 ${isUser ? 'flex-row-reverse' : ''}`}>
+        <div className="flex flex-row-reverse items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
           <button
             type="button"
             onClick={() => onReply?.(message)}
@@ -377,16 +483,8 @@ export default function MessageBubble({
 
         {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={isUser} onJump={onJumpToMessage} />}
 
-        {kind === 'task_plan' && <TaskPlanPanel content={content} />}
-
-        {kind === 'note' && <NoteBubble content={content} />}
-
-        {kind !== 'task_plan' && kind !== 'note' && content && (
-          <div className={`px-3.5 py-2.5 text-[13px] leading-relaxed ${
-            isUser
-              ? 'bg-[#3370ff] text-white rounded-xl rounded-tr-md'
-              : 'bg-white text-slate-700 border border-[#dee0e3] rounded-xl rounded-tl-md shadow-sm'
-          }`}>
+        {content && (
+          <div className="rounded-[18px] bg-[#f4f4f5] px-4 py-2.5 text-[14px] leading-6 text-[#1f1f1f]">
             <MarkdownMessage content={content} isUser={isUser} />
           </div>
         )}
