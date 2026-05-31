@@ -32,5 +32,9 @@ frontend/.vite/
 .DS_Store
 Thumbs.db
 
+# Local tool config / logs
+.claude/settings.local.json
+frontend/vite-dev.log
+
 # User-uploaded attachments (served via /api/uploads)
 uploads/
