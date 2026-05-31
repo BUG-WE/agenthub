@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+from collections.abc import Awaitable, Callable
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from enum import Enum
@@ -17,6 +19,7 @@ class PMRuntimeError(Exception):
 
 
 class TaskStatus(str, Enum):
+    RUNNING = "running"
     OK = "ok"
     FAILED = "failed"
     BLOCKED = "blocked"
@@ -31,6 +34,9 @@ class TaskResult:
     artifact: dict | None
     deployment: dict | None
     error: str | None = None
+
+
+StatusCallback = Callable[[Task, TaskStatus, str | None], Awaitable[None] | None]
 
 
 def build_worker_prompt(task: Task, goal: str, dep_results: dict[str, TaskResult]) -> list[dict[str, Any]]:
@@ -79,12 +85,14 @@ class TaskGraphExecutor:
         session_factory,
         goal: str,
         history: list[dict[str, Any]] | None = None,
+        status_callback: StatusCallback | None = None,
     ) -> None:
         self.dispatcher = dispatcher
         self.session = session
         self.session_factory = session_factory
         self.goal = goal
         self.history = list(history or [])
+        self.status_callback = status_callback
         self._result_lock = asyncio.Lock()
 
     async def run_once(self, tasks: list[Task]) -> dict[str, TaskResult]:
@@ -116,6 +124,8 @@ class TaskGraphExecutor:
         ]
         if blocking:
             blocked_by = ", ".join(result.task_id for result in blocking)
+            error = f"Blocked by failed dependencies: {blocked_by}"
+            await self._emit_status(task, TaskStatus.BLOCKED, error)
             result = TaskResult(
                 task_id=task.id,
                 assignee=task.assignee,
@@ -123,7 +133,7 @@ class TaskGraphExecutor:
                 content="",
                 artifact=None,
                 deployment=None,
-                error=f"Blocked by failed dependencies: {blocked_by}",
+                error=error,
             )
             async with self.session_factory() as branch_db:
                 await self.dispatcher.broadcast_note(
@@ -134,6 +144,7 @@ class TaskGraphExecutor:
                 await _finalize_session(branch_db)
             return result
 
+        await self._emit_status(task, TaskStatus.RUNNING, None)
         prompt = build_worker_prompt(task, self.goal, previous_results)
         try:
             async with self.session_factory() as branch_db:
@@ -145,6 +156,7 @@ class TaskGraphExecutor:
                     db_session=branch_db,
                 )
                 await _finalize_session(branch_db)
+            await self._emit_status(task, TaskStatus.OK, None)
             return TaskResult(
                 task_id=task.id,
                 assignee=task.assignee,
@@ -163,6 +175,7 @@ class TaskGraphExecutor:
                     f"Task {task.id} failed: {message}",
                 )
                 await _finalize_session(branch_db)
+            await self._emit_status(task, TaskStatus.FAILED, message)
             return TaskResult(
                 task_id=task.id,
                 assignee=task.assignee,
@@ -172,6 +185,16 @@ class TaskGraphExecutor:
                 deployment=None,
                 error=message,
             )
+
+    async def _emit_status(self, task: Task, status: TaskStatus, error: str | None) -> None:
+        if self.status_callback is None:
+            return
+        try:
+            result = self.status_callback(task, status, error)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            return
 
 
 def _topological_layers(tasks: list[Task], external_task_ids: set[str] | None = None) -> list[list[Task]]:

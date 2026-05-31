@@ -101,6 +101,29 @@ def test_single_node():
     _run(run())
 
 
+def test_status_callback_marks_running_and_ok():
+    async def run():
+        seen = []
+
+        async def on_status(task, status, error):
+            seen.append((task.id, status, error))
+
+        dispatcher = _Dispatcher()
+        executor = TaskGraphExecutor(
+            dispatcher,
+            _Session(),
+            _SessionFactory(),
+            "goal",
+            status_callback=on_status,
+        )
+
+        await executor.run_once([_task("t1", "Qwen")])
+
+        assert seen == [("t1", TaskStatus.RUNNING, None), ("t1", TaskStatus.OK, None)]
+
+    _run(run())
+
+
 def test_dependency_order():
     async def run():
         dispatcher = _Dispatcher()
@@ -215,6 +238,36 @@ def test_blocked_on_failed_dep():
         assert results["t1"].status is TaskStatus.FAILED
         assert results["t2"].status is TaskStatus.BLOCKED
         assert [call["model_name"] for call in dispatcher.calls] == ["Claude"]
+
+    _run(run())
+
+
+def test_status_callback_marks_failed_and_blocked():
+    async def run():
+        seen = []
+
+        async def on_status(task, status, error):
+            seen.append((task.id, status, error))
+
+        dispatcher = _Dispatcher(fail={"Claude"})
+        executor = TaskGraphExecutor(
+            dispatcher,
+            _Session(),
+            _SessionFactory(),
+            "goal",
+            status_callback=on_status,
+        )
+
+        await executor.run_once([_task("t1", "Claude"), _task("t2", "BugWe", depends_on=["t1"])])
+
+        compact = [(task_id, status) for task_id, status, _error in seen]
+        assert compact == [
+            ("t1", TaskStatus.RUNNING),
+            ("t1", TaskStatus.FAILED),
+            ("t2", TaskStatus.BLOCKED),
+        ]
+        assert "boom" in seen[1][2]
+        assert "Blocked by failed dependencies" in seen[2][2]
 
     _run(run())
 

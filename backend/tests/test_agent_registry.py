@@ -10,12 +10,11 @@ class AgentRegistryTests(unittest.TestCase):
         self.assertIsNotNone(orchestrator)
         self.assertEqual(orchestrator.provider, "vllm")
 
-    def test_orchestrator_uses_pm_prompt_and_keeps_legacy_prompt(self):
+    def test_orchestrator_pm_prompt_is_dynamic_and_legacy_prompt_remains(self):
         orchestrator = get_agent("Orchestrator")
 
         self.assertIsNotNone(orchestrator)
-        self.assertIn("project manager", orchestrator.system_prompt)
-        self.assertIn("Return only one JSON object", orchestrator.system_prompt)
+        self.assertEqual("", orchestrator.system_prompt)
         self.assertIn("任务协调器", LEGACY_ORCHESTRATOR_SYSTEM_PROMPT)
         self.assertIn("请用中文回复，保持简洁专业。", LEGACY_ORCHESTRATOR_SYSTEM_PROMPT)
 

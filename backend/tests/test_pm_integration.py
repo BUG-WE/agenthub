@@ -1,10 +1,11 @@
 import asyncio
+import json
 from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.models import Base, ChatMessage, ChatSession
+from backend.models import AppSetting, Base, ChatMessage, ChatSession
 from backend.services.dispatcher import AgentDispatcher
 
 
@@ -16,6 +17,11 @@ SINGLE_PLAN = (
 PLAN_PLAN = (
     '{"version":1,"strategy":"plan","goal":"ship",'
     '"tasks":[{"id":"t1","title":"draft","assignee":"Qwen","depends_on":[],"done_when":"drafted"}]}'
+)
+
+OUT_OF_GROUP_PLAN = (
+    '{"version":1,"strategy":"single","goal":"answer",'
+    '"tasks":[{"id":"t1","title":"answer directly","assignee":"Claude","depends_on":[],"done_when":"answered"}]}'
 )
 
 
@@ -73,6 +79,10 @@ class _SchedulerStub:
 
     async def run(self, plan):
         self.kwargs["dispatcher"].scheduler_runs.append(plan)
+        callback = self.kwargs.get("status_callback")
+        if callback is not None and plan.tasks:
+            await callback(plan.tasks[0], "running", None)
+            await callback(plan.tasks[0], "ok", None)
         return {}
 
 
@@ -93,6 +103,24 @@ async def _with_db(fn):
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def _payload_kinds(payloads):
+    return [payload["kind"] for payload in payloads]
+
+
+def _task_plan_statuses(payloads):
+    statuses = []
+    for payload in payloads:
+        if payload.get("kind") != "task_plan":
+            continue
+        task = json.loads(payload["content"])["tasks"][0]
+        statuses.append(task.get("status", "pending"))
+    return statuses
+
+
+def _task_plan_message_ids(payloads):
+    return [payload["id"] for payload in payloads if payload.get("kind") == "task_plan"]
 
 
 def test_flag_off_uses_legacy(monkeypatch):
@@ -130,8 +158,11 @@ def test_single_emits_note_then_one_agent(monkeypatch):
             assert "answer" in worker_prompt
             assert "answer directly" in worker_prompt
             assert '"strategy"' not in worker_prompt
-            assert [payload["kind"] for payload in manager.payloads] == ["task_plan", "note"]
-            assert manager.payloads[-1]["content"] == "PM 决定：直接由 Qwen 处理"
+            assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
+            assert len(set(_task_plan_message_ids(manager.payloads))) == 1
+            assert manager.payloads[1]["kind"] == "note"
+            assert "Qwen" in manager.payloads[1]["content"]
 
         await _with_db(scenario)
 
@@ -150,7 +181,9 @@ def test_simple_greeting_uses_local_single_plan(monkeypatch):
             assert dispatcher.legacy_calls == 0
             assert [call["model_name"] for call in dispatcher.stream_calls] == ["Qwen"]
             assert dispatcher.stream_calls[0]["synthetic"] is False
-            assert [payload["kind"] for payload in manager.payloads] == ["task_plan", "note"]
+            assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
+            assert len(set(_task_plan_message_ids(manager.payloads))) == 1
 
         await _with_db(scenario)
 
@@ -168,7 +201,9 @@ def test_env_unset_defaults_to_pm_scheduler(monkeypatch):
 
             assert dispatcher.legacy_calls == 0
             assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Qwen"]
-            assert [payload["kind"] for payload in manager.payloads] == ["task_plan", "note"]
+            assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
+            assert len(set(_task_plan_message_ids(manager.payloads))) == 1
 
         await _with_db(scenario)
 
@@ -205,17 +240,256 @@ def test_pm_planning_context_is_compacted(monkeypatch):
     _run(run())
 
 
+def test_pm_planning_only_exposes_group_members(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            session.agents = ["Orchestrator", "Qwen"]
+            dispatcher = _Dispatcher(replies=[SINGLE_PLAN, "worker done"])
+
+            await dispatcher._run_group_flow(session, [], "please write a short doc", db_session)
+
+            planning_call = dispatcher.stream_calls[0]
+            prompt_text = "\n".join(message["content"] for message in planning_call["history"])
+            system_prompt = planning_call["agent_override"]["system_prompt"]
+            assert "Qwen" in prompt_text
+            assert "Claude" not in prompt_text
+            assert "BugWe" not in prompt_text
+            assert "Qwen" in system_prompt
+            assert "Claude" not in system_prompt
+            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Qwen"]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_pm_planning_prompt_includes_group_member_tags(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            session.agents = ["Orchestrator", "Qwen", "Codex"]
+            db_session.add(
+                AppSetting(
+                    key="agent_overrides",
+                    value={
+                        "Qwen": {"tags": ["翻译", "中文对话"]},
+                        "Codex": {"tags": ["代码审查", "安全审查"]},
+                        "Claude": {"tags": ["方案设计"]},
+                    },
+                )
+            )
+            await db_session.flush()
+            dispatcher = _Dispatcher(replies=[SINGLE_PLAN, "worker done"])
+
+            await dispatcher._run_group_flow(session, [], "translate this and review code", db_session)
+
+            planning_call = dispatcher.stream_calls[0]
+            prompt_text = "\n".join(message["content"] for message in planning_call["history"])
+            system_prompt = planning_call["agent_override"]["system_prompt"]
+            combined = f"{system_prompt}\n{prompt_text}"
+            assert "- Qwen [标签: 翻译, 中文对话]" in combined
+            assert "- Codex [标签: 代码审查, 安全审查]" in combined
+            assert "Claude [标签:" not in combined
+            assert "Match each task to the member whose tags best fit the task type" in combined
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_pm_rejects_out_of_group_assignee(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            session.agents = ["Orchestrator", "Qwen"]
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=[OUT_OF_GROUP_PLAN])
+
+            await dispatcher._run_group_flow(session, [], "please write a short doc", db_session)
+
+            assert dispatcher.legacy_calls == 1
+            assert not any(call["model_name"] == "Claude" for call in dispatcher.stream_calls)
+            assert any(payload.get("kind") == "fallback" and "Unknown assignee" in payload.get("content", "") for payload in manager.payloads)
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_available_agent_profiles_filter_group_members_and_validate_names(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            session.agents = ["Orchestrator", "Qwen"]
+            db_session.add(
+                AppSetting(
+                    key="agent_overrides",
+                    value={
+                        "Qwen": {"tags": ["翻译", "中文对话"]},
+                        "Codex": {"tags": ["代码审查"]},
+                    },
+                )
+            )
+            await db_session.flush()
+            dispatcher = _Dispatcher()
+
+            profiles = await dispatcher._available_agent_profiles(db_session, session)
+            names = await dispatcher._available_agent_names(db_session, session)
+
+            assert profiles == [
+                {
+                    "name": "Qwen",
+                    "tags": ["翻译", "中文对话"],
+                    "description": "通义千问 Qwen，中文理解、翻译与日常对话",
+                }
+            ]
+            assert names == {"Qwen"}
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_simple_greeting_uses_group_member_not_global_default(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            session.agents = ["Orchestrator", "BugWe"]
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=["worker done"])
+
+            await dispatcher._run_group_flow(session, [], "你好", db_session)
+
+            assert [call["model_name"] for call in dispatcher.stream_calls] == ["BugWe"]
+            plan = json.loads(manager.payloads[0]["content"])
+            assert plan["tasks"][0]["assignee"] == "BugWe"
+            assert plan["tasks"][0]["title"] == "回应用户问候"
+            assert plan["tasks"][0]["done_when"] == "用户收到简洁友好的回复。"
+            assert "Qwen" not in manager.payloads[0]["content"]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
 def test_plan_runs_scheduler(monkeypatch):
     async def run():
         async def scenario(db_session, session):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
-            dispatcher = _Dispatcher(replies=[PLAN_PLAN])
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=[PLAN_PLAN])
 
             await dispatcher._run_group_flow(session, [], "build this", db_session)
 
             assert len(dispatcher.scheduler_runs) == 1
             assert dispatcher.scheduler_runs[0].strategy.value == "plan"
+            assert dispatcher.scheduler_runs[0].tasks[0].assignee == "Qwen"
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
+            assert len(set(_task_plan_message_ids(manager.payloads))) == 1
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_explicit_pipeline_single_is_rewritten_to_plan(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN])
+
+            await dispatcher._run_group_flow(session, [], "设计积分系统表结构→写SQL→审查", db_session)
+
+            assert len(dispatcher.scheduler_runs) == 1
+            plan = dispatcher.scheduler_runs[0]
+            assert plan.strategy.value == "plan"
+            assert [task.id for task in plan.tasks] == ["t1", "t2", "t3"]
+            assert plan.tasks[1].depends_on == ["t1"]
+            assert plan.tasks[2].depends_on == ["t2"]
+            assert plan.tasks[2].assignee != plan.tasks[0].assignee
+            assert "审查" in plan.tasks[2].title
+            assert all(any("\u4e00" <= char <= "\u9fff" for char in task.title) for task in plan.tasks)
+            assert all(any("\u4e00" <= char <= "\u9fff" for char in task.done_when) for task in plan.tasks)
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_review_pipeline_prefers_different_member_from_creator(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN])
+
+            await dispatcher._run_group_flow(session, [], "write SQL -> review SQL", db_session)
+
+            assert len(dispatcher.scheduler_runs) == 1
+            plan = dispatcher.scheduler_runs[0]
+            assert plan.strategy.value == "plan"
+            assert plan.tasks[0].assignee == "Qwen"
+            assert plan.tasks[1].assignee == "BugWe"
+            assert plan.tasks[1].assignee != plan.tasks[0].assignee
+            assert plan.tasks[1].depends_on == ["t1"]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_parallel_request_single_is_rewritten_to_parallel_plan(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN])
+
+            await dispatcher._run_group_flow(
+                session,
+                [],
+                "下面这段支付下单接口代码，请同时做三件事：补充单元测试，做一次安全审查，评估架构与可扩展性，最后汇总成一份评审报告",
+                db_session,
+            )
+
+            assert len(dispatcher.scheduler_runs) == 1
+            plan = dispatcher.scheduler_runs[0]
+            assert plan.strategy.value == "plan"
+            assert len(plan.tasks) == 4
+            assert plan.tasks[0].depends_on == []
+            assert plan.tasks[1].depends_on == ["t1"]
+            assert plan.tasks[2].depends_on == []
+            assert plan.tasks[3].depends_on == ["t1", "t2", "t3"]
+            assert len({task.assignee for task in plan.tasks[:3]}) >= 2
+            assert any("安全审查" in task.title for task in plan.tasks)
+            assert any("单元测试" in task.title for task in plan.tasks)
+            assert any("架构" in task.title for task in plan.tasks)
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_chinese_request_localizes_english_pm_plan(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=[PLAN_PLAN])
+
+            await dispatcher._run_group_flow(session, [], "请写一份中文活动方案", db_session)
+
+            plan_payload = json.loads(manager.payloads[0]["content"])
+            assert plan_payload["goal"] == "请写一份中文活动方案"
+            assert plan_payload["tasks"][0]["title"].startswith("处理任务：")
+            assert plan_payload["tasks"][0]["done_when"].startswith("完成并给出中文结果：")
 
         await _with_db(scenario)
 

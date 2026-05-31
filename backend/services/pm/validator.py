@@ -46,7 +46,7 @@ def _validate_tasks(
     known_ids = set(task_by_id) | external_ids
     for task in task_list:
         if task.assignee not in available_agents:
-            raise ValidationError(f"未知 assignee: {task.assignee}")
+            raise ValidationError(f"Unknown assignee: {task.assignee}")
         for dep_id in task.depends_on:
             if dep_id not in known_ids:
                 raise ValidationError(f"missing dependency {dep_id} for task {task.id}")
@@ -62,7 +62,7 @@ def _assert_acyclic(task_by_id: dict[str, Task]) -> None:
         if task_id in visited:
             return
         if task_id in visiting:
-            raise ValidationError("依赖图存在环")
+            raise ValidationError("task graph contains a cycle")
 
         visiting.add(task_id)
         for dep_id in task_by_id[task_id].depends_on:

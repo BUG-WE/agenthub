@@ -48,7 +48,7 @@ def test_single_must_have_one_task():
 def test_unknown_assignee():
     plan = _plan(_task("t1", assignee="MissingAgent"))
 
-    with pytest.raises(ValidationError, match="未知"):
+    with pytest.raises(ValidationError, match="Unknown assignee"):
         validate_plan(plan, AVAILABLE_AGENTS)
 
 
@@ -62,7 +62,7 @@ def test_missing_dependency():
 def test_cycle_detected():
     plan = _plan(_task("t1", depends_on=["t2"]), _task("t2", depends_on=["t1"]))
 
-    with pytest.raises(ValidationError, match="环"):
+    with pytest.raises(ValidationError, match="cycle"):
         validate_plan(plan, AVAILABLE_AGENTS)
 
 

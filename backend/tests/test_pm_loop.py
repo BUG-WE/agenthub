@@ -174,10 +174,13 @@ def test_review_sees_status():
         },
         1,
         [{"role": "user", "sender": "User", "content": "full history for PM only"}],
+        {"Qwen", "BugWe"},
     )
 
     text = messages[1]["content"]
     assert "TaskPlan:" in text
+    assert "Current group members available for rework tasks: BugWe, Qwen" in text
+    assert "Claude" not in messages[0]["content"]
     assert "full history for PM only" in text
     assert "t1 [ok]" in text
     assert "t2 [failed]" in text
