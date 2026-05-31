@@ -1,0 +1,71 @@
+import asyncio
+
+import backend.services.dispatcher as dispatcher_module
+from backend.services.dispatcher import AgentDispatcher
+
+
+class _Manager:
+    def __init__(self):
+        self.payloads = []
+
+    async def broadcast_session(self, session_id, payload):
+        self.payloads.append({"session_id": session_id, **payload})
+
+
+class _FakeDbSession:
+    def __init__(self):
+        self._next_id = 1
+        self._objects = []
+        self.flushes = 0
+        self.commits = 0
+
+    def add(self, obj):
+        self._objects.append(obj)
+
+    async def flush(self):
+        self.flushes += 1
+        for obj in self._objects:
+            if getattr(obj, "id", None) is None:
+                obj.id = self._next_id
+                self._next_id += 1
+
+    async def commit(self):
+        self.commits += 1
+
+
+class _Session:
+    id = 42
+
+    def __init__(self):
+        self.preview = ""
+        self.last_active_at = None
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def test_stream_agent_reply_commits_each_broadcast(monkeypatch):
+    async def run():
+        async def fake_stream(_messages, _agent):
+            yield "hello"
+            yield " world"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="Codex",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "Codex", "avatar": "C"},
+        )
+
+        assert db_session.commits == 4
+        assert [payload["content"] for payload in manager.payloads] == ["", "hello", "hello world", "hello world"]
+
+    _run(run())

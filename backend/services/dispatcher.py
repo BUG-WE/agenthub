@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -9,13 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters.openai_adapter import call_llm_stream, call_llm_stream_for_agent
-from ..agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent, list_agents, list_group_agents
+from ..agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent, list_group_agents
 from ..database import AsyncSessionLocal
-from ..models import ChatMessage, ChatSession, CustomAgent
+from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
 from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
 from .pm.compat import parse_plan_json
-from .pm.executor import build_worker_prompt
+from .pm.executor import TaskStatus, build_worker_prompt
 from .pm.flags import use_pm_scheduler
 from .pm.scheduler import PMScheduler
 from .pm.schema import Strategy, Task, TaskPlan
@@ -50,6 +52,7 @@ _IMPLICIT_THINKING_PREFIXES: tuple[str, ...] = (
 )
 
 _MENTION_ALL_ALIASES = {"all", "ALL", "All", "全员", "所有人", "大家"}
+AGENT_OVERRIDES_KEY = "agent_overrides"
 _PM_CONTEXT_MESSAGE_LIMIT = 4
 _PM_CONTEXT_CHAR_LIMIT = 500
 _PM_CONTEXT_TOTAL_CHAR_LIMIT = 2400
@@ -60,6 +63,40 @@ _SIMPLE_GREETING_RE = re.compile(
     r"^\s*(\u4f60\u597d|\u60a8\u597d|\u55e8|\u54c8\u55bd|\u54c8\u5570|\u65e9\u4e0a\u597d|\u4e0b\u5348\u597d|\u665a\u4e0a\u597d|\u5728\u5417|hi|hello|hey|yo)[\s,\u3002\uff0c.!?\uff01\uff1f~\uff5e]*$",
     re.IGNORECASE,
 )
+_STEP_SPLIT_RE = re.compile(r"\s*(?:->|→|=>|⇒|然后|再|接着|最后|;|；)\s*")
+_PARALLEL_INTENT_RE = re.compile(r"(同时|并行|分别|各自|in parallel|concurrently|simultaneously)", re.IGNORECASE)
+_FINAL_SUMMARY_RE = re.compile(r"(最后|最终|汇总|总结|总汇|综合|final|summar)", re.IGNORECASE)
+_REVIEW_TASK_RE = re.compile(r"(审查|审核|评审|复核|检查|校验|验证|review|audit|inspect|check|critique)", re.IGNORECASE)
+_BUILD_TASK_RE = re.compile(r"(设计|生成|写|实现|产出|草拟|create|design|generate|write|build|draft|implement)", re.IGNORECASE)
+_UNIT_TEST_TASK_RE = re.compile(r"(单元测试|测试用例|test|unit)", re.IGNORECASE)
+_ARCH_TASK_RE = re.compile(r"(架构|可扩展|扩展性|设计评估|architecture|scalab)", re.IGNORECASE)
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+
+
+def _clean_agent_tags(tags: list[str] | None) -> list[str]:
+    cleaned: list[str] = []
+    for tag in tags or []:
+        value = str(tag).strip()
+        if value and value not in cleaned:
+            cleaned.append(value[:32])
+    return cleaned[:8]
+
+
+def _apply_agent_override(agent: Any, override: dict[str, Any] | None) -> Any:
+    if not override:
+        return agent
+    updates: dict[str, Any] = {}
+    if "avatar" in override:
+        updates["avatar"] = str(override.get("avatar") or getattr(agent, "avatar", ""))
+    if "description" in override:
+        updates["description"] = str(override.get("description") or "")
+    if "tags" in override:
+        updates["tags"] = _clean_agent_tags(list(override.get("tags") or []))
+    if "model" in override:
+        updates["model"] = str(override.get("model") or "")
+    if "system_prompt" in override:
+        updates["system_prompt"] = str(override.get("system_prompt") or "")
+    return replace(agent, **updates)
 
 
 def _use_pm_scheduler() -> bool:
@@ -67,7 +104,24 @@ def _use_pm_scheduler() -> bool:
 
 
 def _plan_to_json(plan: TaskPlan) -> str:
-    return plan.model_dump_json()
+    return json.dumps(_plan_to_payload(plan), ensure_ascii=False)
+
+
+def _plan_to_payload(plan: TaskPlan) -> dict[str, Any]:
+    return plan.model_dump(mode="json")
+
+
+def _set_task_plan_status(payload: dict[str, Any], task_id: str, status: Any, error: str | None) -> None:
+    status_value = getattr(status, "value", status)
+    for task_payload in payload.get("tasks", []):
+        if task_payload.get("id") != task_id:
+            continue
+        task_payload["status"] = str(status_value)
+        if error:
+            task_payload["error"] = error
+        else:
+            task_payload.pop("error", None)
+        return
 
 
 def _agent_with_guided_json(agent: Any, schema: dict[str, Any]) -> Any:
@@ -196,6 +250,119 @@ def _compact_recent_messages(
 
 def _is_simple_greeting(content: str) -> bool:
     return bool(_SIMPLE_GREETING_RE.match(str(content or "")))
+
+
+def _prefers_chinese(content: str) -> bool:
+    return bool(_CJK_RE.search(str(content or "")))
+
+
+def _member_names(available_agents: set[str]) -> list[str]:
+    return [name for name in sorted(available_agents) if name != "Orchestrator"]
+
+
+def _pick_member_for_text(text: str, member_names: list[str], fallback: str, avoid: str | None = None) -> str:
+    if not member_names:
+        return fallback
+    candidates = [name for name in member_names if name != avoid] or list(member_names)
+    if _REVIEW_TASK_RE.search(text):
+        for preferred in ("Codex", "Codex CLI", "Claude"):
+            if preferred in candidates:
+                return preferred
+    if _UNIT_TEST_TASK_RE.search(text):
+        for preferred in ("BugWe", "Codex CLI", "Qwen"):
+            if preferred in candidates:
+                return preferred
+    if _ARCH_TASK_RE.search(text):
+        for preferred in ("Claude", "Codex", "Qwen"):
+            if preferred in candidates:
+                return preferred
+    if _BUILD_TASK_RE.search(text):
+        for preferred in ("BugWe", "Codex CLI", "Qwen"):
+            if preferred in candidates:
+                return preferred
+    return candidates[0]
+
+
+def _task_match_text(task: Task) -> str:
+    return f"{task.title}\n{task.done_when}"
+
+
+def _is_review_like_task(task: Task) -> bool:
+    return bool(_REVIEW_TASK_RE.search(_task_match_text(task)))
+
+
+def _is_producer_like_task(task: Task) -> bool:
+    text = _task_match_text(task)
+    if _REVIEW_TASK_RE.search(text):
+        return False
+    return bool(_UNIT_TEST_TASK_RE.search(text) or _BUILD_TASK_RE.search(text))
+
+
+def _is_final_summary_task(task: Task) -> bool:
+    return bool(_FINAL_SUMMARY_RE.search(task.title))
+
+
+def _replace_task_dependencies(task: Task, depends_on: list[str]) -> Task:
+    return Task(
+        id=task.id,
+        title=task.title,
+        assignee=task.assignee,
+        depends_on=depends_on,
+        done_when=task.done_when,
+    )
+
+
+def _agent_profiles_roster(profiles: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for profile in profiles:
+        name = str(profile.get("name") or "").strip()
+        if not name:
+            continue
+        tags = _clean_agent_tags(list(profile.get("tags") or []))
+        tag_text = ", ".join(tags) if tags else "无"
+        description = str(profile.get("description") or "").strip()
+        line = f"- {name} [标签: {tag_text}]"
+        if description:
+            line += f" — {description}"
+        lines.append(line)
+    return "\n".join(lines) if lines else "- (none) [标签: 无]"
+
+
+def _profile_names(profiles: list[dict[str, Any]]) -> set[str]:
+    return {str(profile.get("name")) for profile in profiles if str(profile.get("name") or "").strip()}
+
+
+def _pm_orchestrator_system_prompt(available_profiles: list[dict[str, Any]]) -> str:
+    names = ", ".join(sorted(_profile_names(available_profiles))) or "(none)"
+    roster = _agent_profiles_roster(available_profiles)
+    return (
+        "You are AgentHub's project manager (Orchestrator).\n"
+        "Strategy rules: use strategy=\"single\" when ONE agent's specialty can produce a coherent result in a "
+        "single reply. Comparing or ranking several items, listing pros/cons, debating both sides, or doing "
+        "outline -> write -> polish within the same specialty are single tasks. Never fan one specialty out into "
+        "multiple same-agent parallel tasks. Use strategy=\"plan\" only for multiple DIFFERENT specialties: serial "
+        "handoff, independent work by different agents, or produce -> different-agent review/audit/check. "
+        "Independent parallel tasks must use depends_on=[]. Do not add artificial dependencies.\n"
+        "Prefer strategy=\"single\" for greetings, simple questions, translation, and tasks one agent can handle well. "
+        "Use strategy=\"plan\" for explicit pipelines using ->, →, then, 然后, 再, or 最后, and for any request that asks "
+        "one worker to create/generate/write something and another step to review/audit/check it.\n"
+        f"Current group member profiles:\n{roster}\n"
+        f"Current group members available as assignees: {names}.\n"
+        "Match each task to the member whose tags best fit the task type. "
+        "Assign review/audit/check tasks to a different member than the creator when possible. "
+        "Every tasks[].assignee must exactly match one of the listed members. "
+        "Never assign a task to an agent that is not in this group.\n"
+        "If the user asks several tasks to be done simultaneously/in parallel/separately, create one independent "
+        "task per work item with depends_on=[]. If the user also asks for a final summary/report, add a final "
+        "synthesis task that depends on those independent tasks.\n"
+        "Write goal, tasks[].title, and tasks[].done_when in the same natural language as the user's request. "
+        "For Chinese user requests, these fields must be Chinese. Keep agent names unchanged.\n"
+        "Return only one JSON object, with no markdown fences and no text outside JSON:\n"
+        "{\"version\":1,\"strategy\":\"single\"|\"plan\",\"goal\":\"one sentence goal\","
+        "\"tasks\":[{\"id\":\"t1\",\"title\":\"...\",\"assignee\":\"one listed member\",\"depends_on\":[],\"done_when\":\"...\"}]}\n"
+        "For single, tasks must contain exactly one task. Total tasks must be at most 6. "
+        "Use depends_on to serialize tasks that modify the same artifact. If unsure, choose single."
+    )
 
 
 def _looks_like_implicit_thinking(buffer: str) -> bool:
@@ -364,7 +531,6 @@ class AgentDispatcher:
         user_content: str,
         db_session: AsyncSession,
     ) -> None:
-        planning_history = self._build_pm_planning_messages(history, user_content)
         fallback_history = self._build_legacy_fallback_history(history, user_content)
         member_names = self._group_member_names(session)
         mentioned_members = self._mentioned_member_names(user_content, ["Orchestrator", *member_names])
@@ -372,18 +538,28 @@ class AgentDispatcher:
             return await self._run_group_flow_legacy(session, history, user_content, db_session)
 
         try:
-            available_agents = await self._available_agent_names(db_session, session)
+            available_profiles = await self._available_agent_profiles(db_session, session)
+            available_agents = _profile_names(available_profiles)
+            planning_history = self._build_pm_planning_messages(history, user_content, available_profiles)
             if _is_simple_greeting(user_content):
                 plan = self._simple_single_plan(user_content, available_agents)
             else:
+                orchestrator_meta = await self._resolve_agent(db_session, "Orchestrator")
+                orchestrator_override = _agent_with_system_prompt(
+                    orchestrator_meta,
+                    _pm_orchestrator_system_prompt(available_profiles),
+                )
                 orchestrator = await self._collect_agent_reply(
                     model_name="Orchestrator",
                     history=planning_history,
                     user_content="",
                     db_session=db_session,
-                    agent_override=_agent_with_guided_json(await self._resolve_agent(db_session, "Orchestrator"), TaskPlan.model_json_schema()),
+                    agent_override=_agent_with_guided_json(orchestrator_override, TaskPlan.model_json_schema()),
                 )
                 plan = parse_plan_json(orchestrator.content)
+            plan = self._enforce_explicit_parallel_plan(plan, user_content, available_agents)
+            plan = self._enforce_explicit_pipeline_plan(plan, user_content, available_agents)
+            plan = self._localize_plan_labels(plan, user_content)
             validate_plan(plan, available_agents)
         except (PMValidationError, ValueError) as exc:
             await self.broadcast_synthetic(
@@ -395,33 +571,53 @@ class AgentDispatcher:
             )
             return await self._run_group_flow_legacy(session, fallback_history, user_content, db_session)
 
-        await self.broadcast_synthetic(
+        plan_payload = _plan_to_payload(plan)
+        plan_message = await self.broadcast_synthetic(
             session,
             db_session,
             sender="Orchestrator",
-            content=_plan_to_json(plan),
+            content=json.dumps(plan_payload, ensure_ascii=False),
             kind="task_plan",
         )
+        status_lock = asyncio.Lock()
+
+        async def update_current_task_status(task: Task, status: TaskStatus, error: str | None = None) -> None:
+            async with status_lock:
+                _set_task_plan_status(plan_payload, task.id, status, error)
+                plan_message.content = json.dumps(plan_payload, ensure_ascii=False)
+                await db_session.flush()
+                await db_session.commit()
+                await self._broadcast(db_session, session.id, serialize_message(plan_message))
 
         if plan.strategy is Strategy.SINGLE:
             task = plan.tasks[0]
             await self.broadcast_note(session, db_session, f"PM 决定：直接由 {task.assignee} 处理")
             prompt = build_worker_prompt(task, plan.goal, {})
-            await self._stream_agent_reply(
-                session=session,
-                model_name=task.assignee,
-                history=prompt,
-                user_content="",
-                db_session=db_session,
-            )
+            await update_current_task_status(task, TaskStatus.RUNNING)
+            try:
+                await self._stream_agent_reply(
+                    session=session,
+                    model_name=task.assignee,
+                    history=prompt,
+                    user_content="",
+                    db_session=db_session,
+                )
+            except Exception as exc:
+                message = str(exc)
+                await update_current_task_status(task, TaskStatus.FAILED, message)
+                await self.broadcast_note(session, db_session, f"Task {task.id} failed: {message}")
+                return
+            await update_current_task_status(task, TaskStatus.OK)
             return
 
+        await db_session.commit()
         scheduler = PMScheduler(
             dispatcher=self,
             session=session,
             session_factory=AsyncSessionLocal,
             available_agents=available_agents,
             history=planning_history,
+            status_callback=update_current_task_status,
         )
         await scheduler.run(plan)
 
@@ -450,8 +646,7 @@ class AgentDispatcher:
             reasoning=None,
         )
         db_session.add(message)
-        await db_session.flush()
-        await self._broadcast(db_session, session.id, serialize_message(message))
+        await self._commit_and_broadcast_message(db_session, session.id, message)
 
         # Accumulate raw text (including any <think>…</think> tags) and split
         # it on every chunk so the broadcast only carries the user-visible part
@@ -488,8 +683,7 @@ class AgentDispatcher:
                 message.reasoning = reasoning or None
 
             state.content = raw_buffer  # full raw kept for final parse
-            await db_session.flush()
-            await self._broadcast(db_session, session.id, serialize_message(message))
+            await self._commit_and_broadcast_message(db_session, session.id, message)
 
         parsed = parse_agent_output(raw_buffer)
         message.content = parsed.content
@@ -499,8 +693,7 @@ class AgentDispatcher:
         message.reasoning = parsed.reasoning or None
 
         await self._touch_session(session, message.content)
-        await db_session.flush()
-        await self._broadcast(db_session, session.id, serialize_message(message))
+        await self._commit_and_broadcast_message(db_session, session.id, message)
 
         state.content = message.content
         state.task_status = message.task_status
@@ -540,6 +733,18 @@ class AgentDispatcher:
         if self._manager is None:
             return
         await self._manager.broadcast_session(session_id, payload)
+
+    async def _commit_and_broadcast_message(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        message: ChatMessage,
+    ) -> None:
+        await db_session.flush()
+        payload = serialize_message(message)
+        if hasattr(db_session, "commit"):
+            await db_session.commit()
+        await self._broadcast(db_session, session_id, payload)
 
     async def broadcast_synthetic(
         self,
@@ -582,10 +787,18 @@ class AgentDispatcher:
     async def _get_session(self, db_session: AsyncSession, session_id: int) -> ChatSession | None:
         return await db_session.get(ChatSession, session_id)
 
+    async def _load_agent_overrides(self, db_session: AsyncSession) -> dict[str, dict[str, Any]]:
+        setting = await db_session.get(AppSetting, AGENT_OVERRIDES_KEY)
+        value = dict(getattr(setting, "value", None) or {})
+        return {str(key): dict(item or {}) for key, item in value.items()}
+
     async def _resolve_agent(self, db_session: AsyncSession, name: str):
         builtin = get_agent(name)
         if builtin is not None:
-            return builtin
+            override = (await self._load_agent_overrides(db_session)).get(name)
+            if override and override.get("hidden"):
+                return None
+            return _apply_agent_override(builtin, override)
 
         stmt = select(CustomAgent).where(CustomAgent.name == name, CustomAgent.enabled.is_(True))
         result = await db_session.execute(stmt)
@@ -619,14 +832,33 @@ class AgentDispatcher:
         ]
 
     async def _available_agent_names(self, db_session: AsyncSession, session: ChatSession) -> set[str]:
-        names = {agent.name for agent in list_agents(enabled_only=True)}
-        names.update(name for name in list(session.agents or []) if name)
-        names.add("Orchestrator")
-        result = await db_session.execute(select(CustomAgent.name).where(CustomAgent.enabled.is_(True)))
-        names.update(result.scalars().all())
+        names: set[str] = set()
+        for name in self._group_member_names(session):
+            agent_meta = await self._resolve_agent(db_session, name)
+            if agent_meta is not None and bool(getattr(agent_meta, "enabled", True)):
+                names.add(name)
         return names
 
-    def _build_pm_planning_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+    async def _available_agent_profiles(self, db_session: AsyncSession, session: ChatSession) -> list[dict[str, Any]]:
+        profiles: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for name in self._group_member_names(session):
+            if name in seen:
+                continue
+            seen.add(name)
+            agent_meta = await self._resolve_agent(db_session, name)
+            if agent_meta is None or not bool(getattr(agent_meta, "enabled", True)):
+                continue
+            profiles.append(
+                {
+                    "name": str(getattr(agent_meta, "name", name)),
+                    "tags": _clean_agent_tags(list(getattr(agent_meta, "tags", []) or [])),
+                    "description": str(getattr(agent_meta, "description", "") or ""),
+                }
+            )
+        return profiles
+
+    def _build_pm_planning_messages(self, history: list[dict[str, Any]], user_content: str, available_profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
         recent = _compact_recent_messages(
             history,
             user_content,
@@ -634,8 +866,17 @@ class AgentDispatcher:
             char_limit=_PM_CONTEXT_CHAR_LIMIT,
             total_char_limit=_PM_CONTEXT_TOTAL_CHAR_LIMIT,
         )
+        available_agents = _profile_names(available_profiles)
         lines = [
             "Plan the next group-chat response for the current user request.",
+            "Current group member profiles:",
+            _agent_profiles_roster(available_profiles),
+            f"Current group members available for tasks[].assignee: {', '.join(sorted(available_agents)) or '(none)'}",
+            "Use only the current group members above. Do not assign agents outside this group.",
+            "Match each task to the member whose tags best fit the task type.",
+            "Assign review/audit/check tasks to a different member than the creator when possible.",
+            "Use the same natural language as the user's request for goal, tasks[].title, and tasks[].done_when. "
+            "If the user writes Chinese, these fields must be Chinese. Keep agent names unchanged.",
             f"Current user request: {_trim_prompt_text(user_content, 1000) or '(attachment)'}",
         ]
         if recent:
@@ -643,7 +884,15 @@ class AgentDispatcher:
             for message in recent:
                 sender = message.get("sender") or message.get("role") or "unknown"
                 lines.append(f"- {sender}: {message['content']}")
-        lines.append("Return only TaskPlan JSON. Prefer strategy=\"single\" unless the current request truly needs multiple dependent workers.")
+        lines.append(
+            "Return only TaskPlan JSON. Prefer strategy=\"single\" unless the current request truly needs multiple "
+            "different specialties. Comparing/ranking several items, debating both sides, or outline -> write -> polish "
+            "within one specialty are single. Use strategy=\"plan\" for explicit pipelines (->, then, 然后, 再, 最后) "
+            "and for create/generate/write plus review/audit/check requests. Independent parallel tasks must use "
+            "depends_on=[]."
+            " If the user says tasks should happen simultaneously/in parallel/separately, make those work items "
+            "independent tasks. If a final report/summary is requested, add a final synthesis task depending on them."
+        )
         return [{"role": "user", "content": "\n".join(lines), "sender": "User"}]
 
     def _build_legacy_fallback_history(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
@@ -657,19 +906,190 @@ class AgentDispatcher:
 
     def _simple_single_plan(self, user_content: str, available_agents: set[str]) -> TaskPlan:
         assignee = "Qwen" if "Qwen" in available_agents else next((name for name in sorted(available_agents) if name != "Orchestrator"), "Orchestrator")
+        chinese = _prefers_chinese(user_content)
         return TaskPlan(
             version=1,
             strategy=Strategy.SINGLE,
-            goal=_trim_prompt_text(user_content, 200) or "Respond to the user.",
+            goal=_trim_prompt_text(user_content, 200) or ("回复用户。" if chinese else "Respond to the user."),
             tasks=[
                 Task(
                     id="t1",
-                    title="Respond conversationally to the user's greeting",
+                    title="回应用户问候" if chinese else "Respond conversationally to the user's greeting",
                     assignee=assignee,
                     depends_on=[],
-                    done_when="The user receives a concise, friendly reply.",
+                    done_when="用户收到简洁友好的回复。" if chinese else "The user receives a concise, friendly reply.",
                 )
             ],
+        )
+
+    def _localize_plan_labels(self, plan: TaskPlan, user_content: str) -> TaskPlan:
+        if not _prefers_chinese(user_content):
+            return plan
+
+        tasks: list[Task] = []
+        for task in plan.tasks:
+            title = task.title if _prefers_chinese(task.title) else f"处理任务：{task.title}"
+            done_when = (
+                task.done_when
+                if _prefers_chinese(task.done_when)
+                else f"完成并给出中文结果：{title}"
+            )
+            tasks.append(
+                Task(
+                    id=task.id,
+                    title=title,
+                    assignee=task.assignee,
+                    depends_on=list(task.depends_on),
+                    done_when=done_when,
+                )
+            )
+
+        goal = plan.goal if _prefers_chinese(plan.goal) else _trim_prompt_text(user_content, 200)
+        return TaskPlan(
+            version=plan.version,
+            strategy=plan.strategy,
+            goal=goal or "完成用户请求",
+            tasks=tasks,
+        )
+
+    def _enforce_explicit_parallel_plan(self, plan: TaskPlan, user_content: str, available_agents: set[str]) -> TaskPlan:
+        content = str(user_content or "")
+        if plan.strategy is not Strategy.SINGLE or len(plan.tasks) != 1:
+            return plan
+        if not _PARALLEL_INTENT_RE.search(content):
+            return plan
+
+        raw_steps = [
+            step.strip(" ，,。.;；:：")
+            for step in re.split(r"[、,，;；]", content)
+            if step and step.strip(" ，,。.;；:：")
+        ]
+        work_steps = [
+            step
+            for step in raw_steps
+            if not _PARALLEL_INTENT_RE.fullmatch(step)
+            and not _FINAL_SUMMARY_RE.search(step)
+            and (_UNIT_TEST_TASK_RE.search(step) or _REVIEW_TASK_RE.search(step) or _ARCH_TASK_RE.search(step) or _BUILD_TASK_RE.search(step))
+        ]
+        if len(work_steps) < 2:
+            return plan
+
+        member_names = _member_names(available_agents)
+        if not member_names:
+            return plan
+
+        chinese = _prefers_chinese(content)
+        tasks: list[Task] = []
+        used_assignees: set[str] = set()
+        for index, step in enumerate(work_steps[:5], start=1):
+            assignee = _pick_member_for_text(step, member_names, plan.tasks[0].assignee, avoid=None)
+            if assignee in used_assignees and len(member_names) > len(used_assignees):
+                assignee = _pick_member_for_text(step, member_names, plan.tasks[0].assignee, avoid=assignee)
+            used_assignees.add(assignee)
+            title = _trim_prompt_text(step, 120)
+            tasks.append(
+                Task(
+                    id=f"t{index}",
+                    title=title,
+                    assignee=assignee,
+                    depends_on=[],
+                    done_when=f"完成本项并给出可汇总的结果：{title}" if chinese else f"Complete this work item with a result that can be summarized: {title}",
+                )
+            )
+
+        if _FINAL_SUMMARY_RE.search(content) and len(tasks) < 6:
+            summary_assignee = _pick_member_for_text("summary report", member_names, plan.tasks[0].assignee)
+            tasks.append(
+                Task(
+                    id=f"t{len(tasks) + 1}",
+                    title="汇总评审报告" if chinese else "Synthesize final report",
+                    assignee=summary_assignee,
+                    depends_on=[task.id for task in tasks],
+                    done_when="整合各项结果，形成一份结构化评审报告。" if chinese else "A structured final report integrates the work item results.",
+                )
+            )
+
+        return TaskPlan(
+            version=1,
+            strategy=Strategy.PLAN,
+            goal=plan.goal,
+            tasks=self._enforce_review_dependencies(tasks),
+        )
+
+    def _enforce_review_dependencies(self, tasks: list[Task]) -> list[Task]:
+        adjusted: list[Task] = []
+        latest_producer_id: str | None = None
+        reviewed_producer_ids: set[str] = set()
+
+        for task in tasks:
+            if _is_final_summary_task(task):
+                adjusted.append(task)
+                continue
+
+            if _is_review_like_task(task) and latest_producer_id and latest_producer_id not in task.depends_on:
+                depends_on = [*task.depends_on, latest_producer_id]
+                adjusted.append(_replace_task_dependencies(task, depends_on))
+                reviewed_producer_ids.add(latest_producer_id)
+                continue
+
+            adjusted.append(task)
+            if _is_producer_like_task(task) and task.id not in reviewed_producer_ids:
+                latest_producer_id = task.id
+
+        return adjusted
+
+    def _enforce_explicit_pipeline_plan(self, plan: TaskPlan, user_content: str, available_agents: set[str]) -> TaskPlan:
+        if plan.strategy is not Strategy.SINGLE or len(plan.tasks) != 1:
+            return plan
+
+        steps = [
+            step
+            for step in _STEP_SPLIT_RE.split(str(user_content or ""))
+            if step and step.strip()
+        ]
+        needs_review = any(_REVIEW_TASK_RE.search(step) for step in steps) or bool(_REVIEW_TASK_RE.search(str(user_content or "")))
+        has_build = any(_BUILD_TASK_RE.search(step) for step in steps) or bool(_BUILD_TASK_RE.search(str(user_content or "")))
+        if len(steps) < 2 or not (needs_review or len(steps) >= 3):
+            return plan
+
+        member_names = [name for name in sorted(available_agents) if name != "Orchestrator"]
+        if not member_names:
+            return plan
+
+        chinese = _prefers_chinese(user_content)
+        creator = plan.tasks[0].assignee if plan.tasks[0].assignee in member_names else member_names[0]
+        reviewer = next((name for name in member_names if name != creator), creator)
+        tasks: list[Task] = []
+        previous_task_id: str | None = None
+        for index, step in enumerate(steps[:6], start=1):
+            title = _trim_prompt_text(step, 120)
+            is_review_step = bool(_REVIEW_TASK_RE.search(title))
+            assignee = reviewer if is_review_step and has_build else creator
+            task_id = f"t{index}"
+            if chinese and is_review_step:
+                done_when = "给出审查意见或通过结论。"
+            elif chinese:
+                done_when = f"完成本步骤要求的产出：{title}"
+            elif is_review_step:
+                done_when = "Review comments or approval are provided."
+            else:
+                done_when = f"The requested output for this step is completed: {title}"
+            tasks.append(
+                Task(
+                    id=task_id,
+                    title=title,
+                    assignee=assignee,
+                    depends_on=[previous_task_id] if previous_task_id else [],
+                    done_when=done_when,
+                )
+            )
+            previous_task_id = task_id
+
+        return TaskPlan(
+            version=1,
+            strategy=Strategy.PLAN,
+            goal=plan.goal,
+            tasks=tasks,
         )
 
     def _build_prompt_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
