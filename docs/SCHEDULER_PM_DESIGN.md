@@ -395,7 +395,7 @@ AICORE 版的**地基全留，只换上层抽象**：
 | `schema.py`（8 条 ISA 指令） | **重写**为 `TaskPlan`（更简单） |
 | `validator.py`（slot 引用检查） | **重写**为 2 条规则（更简单） |
 | `interpreter.py`（slot 机） | **重写**为任务图执行器（更简单） |
-| Orchestrator system_prompt | **重写**为 PM prompt（§6） |
+| Orchestrator PM prompt | **收敛**到 `backend/services/pm/prompts/`（TaskGraph + Router）；`registry.py` 仅保留 legacy prompt |
 
 净效果：**代码量减少，可靠性上升。**
 
@@ -424,7 +424,7 @@ AICORE 版的**地基全留，只换上层抽象**：
 |------|------|------|
 | P0 | TaskPlan + Verdict schema + 2 条校验规则 | 重写 `schema.py` / `validator.py` |
 | P0 | 任务图执行器（含独立 session 并发 + **PM 复盘循环 + MAX_ROUNDS**） | 重写 `interpreter.py` |
-| P0 | PM prompt：派活 + **复盘轮**（§6） | 改 `registry.py` |
+| P0 | PM prompt：TaskGraph 编译 + Router 派活 + **复盘轮**（§6） | 新增 `backend/services/pm/prompts/`，由 `dispatcher.py` 注入 |
 | P0 | strategy=single 快路径 + single NOTE 旁白 | 执行器分支 |
 | P0 | flag 改名 `AGENTHUB_USE_PM_SCHEDULER` | dispatcher / schemas |
 | P1 | Guided generation 接入 Orchestrator（plan + verdict） | 改 adapter |

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
+import { memo, useEffect, useState } from 'react'
+import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
+import AgentFoldCard from './AgentFoldCard'
 import CopyButton from './CopyButton'
 import ReasoningPanel from './ReasoningPanel'
 import NoteBubble from './NoteBubble'
@@ -290,25 +291,68 @@ function AttachmentList({ attachments, isUser }) {
           download={f.filename}
           className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border max-w-[320px] transition-colors ${
             isUser
-              ? 'bg-[#3370ff]/10 border-white/20 text-white hover:bg-[#3370ff]/20'
+              ? 'bg-[#ECEAE6] border-[#DED9D2] text-[#1F1D1B] hover:bg-[#F6F4F1]'
               : 'bg-white border-[#dee0e3] text-slate-700 hover:bg-slate-50 shadow-sm'
           }`}
         >
-          <FileText size={16} className={isUser ? 'text-white/80 shrink-0' : 'text-slate-400 shrink-0'} />
+          <FileText size={16} className={isUser ? 'text-[#6B6660] shrink-0' : 'text-slate-400 shrink-0'} />
           <div className="min-w-0 flex-1">
             <div className="text-[12px] font-medium truncate">{f.filename}</div>
-            <div className={`text-[10px] ${isUser ? 'text-white/70' : 'text-slate-400'}`}>
+            <div className={`text-[10px] ${isUser ? 'text-[#6B6660]' : 'text-slate-400'}`}>
               {formatAttachmentSize(f.size)}{f.mime ? ` · ${f.mime}` : ''}
             </div>
           </div>
-          <Download size={13} className={isUser ? 'text-white/70 shrink-0' : 'text-slate-400 shrink-0'} />
+          <Download size={13} className={isUser ? 'text-[#6B6660] shrink-0' : 'text-slate-400 shrink-0'} />
         </a>
       ))}
     </div>
   )
 }
 
-export default function MessageBubble({
+function agentVisualKey(sender) {
+  const value = String(sender || '').toLowerCase()
+  if (value.includes('bugwe')) return 'bugwe'
+  if (value.includes('codex')) return 'codex'
+  if (value.includes('claude')) return 'claude'
+  if (value.includes('qwen')) return 'qwen'
+  if (value.includes('orchestrator')) return 'orch'
+  return 'agent'
+}
+
+const AGENT_AVATAR_BG = {
+  bugwe: '#E8F2EA',
+  codex: '#EAEEF6',
+  claude: '#F3ECE5',
+  qwen: '#E9F0EF',
+  orch: '#F6E9E3',
+  agent: '#FFFFFF',
+  user: '#E6E9F0',
+}
+
+function inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming }) {
+  const steps = taskStatusSteps(taskStatus)
+  if (steps.some(step => step.status === 'processing')) return 'running'
+  if (steps.some(step => step.status === 'failed')) return 'failed'
+  if (steps.some(step => step.status === 'blocked')) return 'blocked'
+  if (reasoningStreaming || (!content && !artifact && !deployment)) return 'running'
+  return 'ok'
+}
+
+function statusBadgeClass(status) {
+  if (status === 'running') return 'bg-[#C96442] animate-pulse shadow-[0_0_0_0_rgba(201,100,66,0.5)]'
+  if (status === 'ok') return 'bg-[#4F9D69]'
+  if (status === 'failed') return 'bg-[#C2554D]'
+  if (status === 'blocked') return 'bg-[#C08A2D]'
+  return 'bg-[#9A938B]'
+}
+
+function agentTaskRole(message) {
+  if (message.taskTitle) return message.taskTitle
+  if (message.taskId) return message.taskId
+  return ''
+}
+
+function MessageBubble({
   message,
   defaultCollapsed = false,
   onOpenArtifact,
@@ -344,81 +388,91 @@ export default function MessageBubble({
   if (!isUser) {
     const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()
     const showCollapsedBody = defaultCollapsed && collapsed
+    const visualKey = agentVisualKey(sender)
+    const status = inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming })
+    const role = agentTaskRole(message)
+    const streaming = status === 'running' && !content
+    const canToggle = Boolean(defaultCollapsed)
+    const foldBody = (
+      <>
+        {(reasoning || reasoningStreaming) && (
+          <ReasoningPanel reasoning={reasoning} streaming={reasoningStreaming} />
+        )}
+
+        {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={false} onJump={onJumpToMessage} />}
+
+        {content && (
+          <div className="text-[#1F1D1B]">
+            <MarkdownMessage content={content} isUser={false} />
+          </div>
+        )}
+      </>
+    )
 
     return (
-      <div id={`message-${message.id}`} className="group/message px-6 py-3 scroll-mt-20">
-        <div className="mx-auto flex max-w-[840px] gap-3">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#ececec] bg-white text-[16px] shadow-sm">
-            <span className="leading-none">{avatar}</span>
+      <div id={`message-${message.id}`} className="group/message px-6 py-2.5 scroll-mt-20">
+        <div className="mx-auto flex w-full max-w-[840px] items-start gap-2.5">
+          <div className="relative mt-0.5 h-8 w-8 shrink-0">
+            <span
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[#ECE9E4] text-[17px]"
+              style={{ backgroundColor: AGENT_AVATAR_BG[visualKey] }}
+            >
+              <span className="leading-none">{avatar}</span>
+            </span>
+            <span className={`absolute -bottom-0.5 -right-0.5 h-[11px] w-[11px] rounded-full border-2 border-[#FAFAF9] ${statusBadgeClass(status)}`} />
           </div>
 
-          <div className="min-w-0 flex-1 space-y-3">
-            <div className="flex items-center gap-2 text-[12px] font-medium text-slate-500">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="mt-px flex items-center gap-1.5 text-[12px] font-semibold text-[#6B6660]">
               <span>{sender}</span>
-              {defaultCollapsed && (
-                <button
-                  type="button"
-                  onClick={() => setCollapsed(value => !value)}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                >
-                  {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                  {collapsed ? '展开' : '收起'}
-                </button>
+              {role && (
+                <>
+                  <span className="font-normal text-[#9A938B]">·</span>
+                  <span className="min-w-0 truncate font-normal text-[#9A938B]">{role}</span>
+                </>
               )}
             </div>
 
-            {showCollapsedBody && (
-              <button
-                type="button"
-                onClick={() => setCollapsed(false)}
-                className="flex w-full max-w-[760px] items-center gap-2 rounded-lg border border-[#ececec] bg-white px-3 py-2 text-left text-[13px] leading-5 text-slate-500 hover:bg-[#f8f9fb]"
-              >
-                <ChevronRight size={14} className="shrink-0 text-slate-400" />
-                <span className="line-clamp-2">
-                  {collapsePreview || (reasoningStreaming ? '正在思考...' : '已折叠该成员回复')}
-                </span>
-              </button>
-            )}
+            <AgentFoldCard
+              collapsed={showCollapsedBody}
+              status={status}
+              preview={collapsePreview}
+              streaming={streaming}
+              canToggle={canToggle}
+              onToggle={() => setCollapsed(value => !value)}
+            >
+              {!showCollapsedBody && foldBody}
+            </AgentFoldCard>
 
-            {!showCollapsedBody && (reasoning || reasoningStreaming) && (
-              <ReasoningPanel reasoning={reasoning} streaming={reasoningStreaming} />
-            )}
-
-            {!showCollapsedBody && replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={false} onJump={onJumpToMessage} />}
-
-            {!showCollapsedBody && content && (
-              <div className="text-[15px] leading-7 text-[#1f1f1f]">
-                <MarkdownMessage content={content} isUser={false} />
+            {!showCollapsedBody && (
+              <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
+                <button
+                  type="button"
+                  onClick={() => onReply?.(message)}
+                  className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
+                  title="回复"
+                >
+                  <Quote size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTogglePin?.(message)}
+                  className={`rounded-md p-1 hover:bg-[#F6F4F1] ${pinned ? 'text-[#1F1D1B]' : 'text-[#9A938B] hover:text-[#6B6660]'}`}
+                  title={pinned ? '取消 Pin' : 'Pin'}
+                >
+                  {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRegenerate?.(message)}
+                  className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
+                  title="重新生成"
+                >
+                  <RotateCcw size={13} />
+                </button>
+                <CopyButton text={() => messagePlainText(message)} title="复制消息" />
               </div>
             )}
-
-            {!showCollapsedBody && <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
-              <button
-                type="button"
-                onClick={() => onReply?.(message)}
-                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                title="回复"
-              >
-                <Quote size={13} />
-              </button>
-              <button
-                type="button"
-                onClick={() => onTogglePin?.(message)}
-                className={`rounded-md p-1 hover:bg-slate-100 ${pinned ? 'text-slate-700' : 'text-slate-400 hover:text-slate-600'}`}
-                title={pinned ? '取消 Pin' : 'Pin'}
-              >
-                {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-              </button>
-              <button
-                type="button"
-                onClick={() => onRegenerate?.(message)}
-                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                title="重新生成"
-              >
-                <RotateCcw size={13} />
-              </button>
-              <CopyButton text={() => messagePlainText(message)} title="复制消息" />
-            </div>}
 
             {!showCollapsedBody && taskStatus && <TaskStatusCard status={taskStatus} />}
             {!showCollapsedBody && artifacts.map((item, index) => (
@@ -438,69 +492,69 @@ export default function MessageBubble({
   }
 
   return (
-    <div id={`message-${message.id}`} className="group/message flex flex-row-reverse gap-2.5 px-6 py-2 scroll-mt-20">
-      <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-[15px] shrink-0 mt-0.5 ${
-        isUser
-          ? 'bg-[#3370ff] text-white shadow-sm'
-          : 'bg-white border border-[#dee0e3] shadow-sm'
-      }`}>
-        <span className="leading-none">{avatar}</span>
-      </div>
-
-      <div className="flex max-w-[640px] flex-col items-end space-y-1.5">
-
-        <AttachmentList attachments={attachments} isUser={isUser} />
-
-        <div className="flex flex-row-reverse items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
-          <button
-            type="button"
-            onClick={() => onReply?.(message)}
-            className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#3370ff]"
-            title="回复"
-          >
-            <Quote size={13} />
-          </button>
-          <button
-            type="button"
-            onClick={() => onTogglePin?.(message)}
-            className={`rounded-md p-1 hover:bg-white ${pinned ? 'text-[#3370ff]' : 'text-slate-400 hover:text-[#3370ff]'}`}
-            title={pinned ? '取消 Pin' : 'Pin'}
-          >
-            {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-          </button>
-          {!isUser && (
-            <button
-              type="button"
-              onClick={() => onRegenerate?.(message)}
-              className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#3370ff]"
-              title="重新生成"
-            >
-              <RotateCcw size={13} />
-            </button>
-          )}
-          <CopyButton text={() => messagePlainText(message)} title="复制消息" />
+    <div id={`message-${message.id}`} className="group/message px-6 py-2 scroll-mt-20">
+      <div className="mx-auto flex w-full max-w-[840px] flex-row-reverse items-start gap-2.5">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#ECE9E4] bg-[#E6E9F0] text-[15px] text-[#1F1D1B]">
+          <span className="leading-none">{avatar}</span>
         </div>
 
-        {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={isUser} onJump={onJumpToMessage} />}
+        <div className="flex max-w-[640px] flex-col items-end space-y-1.5">
 
-        {content && (
-          <div className="rounded-[18px] bg-[#f4f4f5] px-4 py-2.5 text-[14px] leading-6 text-[#1f1f1f]">
-            <MarkdownMessage content={content} isUser={isUser} />
+          <AttachmentList attachments={attachments} isUser={isUser} />
+
+          <div className="flex flex-row-reverse items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
+            <button
+              type="button"
+              onClick={() => onReply?.(message)}
+              className="rounded-md p-1 text-[#9A938B] hover:bg-white hover:text-[#6B6660]"
+              title="回复"
+            >
+              <Quote size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onTogglePin?.(message)}
+              className={`rounded-md p-1 hover:bg-white ${pinned ? 'text-[#1F1D1B]' : 'text-[#9A938B] hover:text-[#6B6660]'}`}
+              title={pinned ? '取消 Pin' : 'Pin'}
+            >
+              {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+            </button>
+            {!isUser && (
+              <button
+                type="button"
+                onClick={() => onRegenerate?.(message)}
+                className="rounded-md p-1 text-[#9A938B] hover:bg-white hover:text-[#6B6660]"
+                title="重新生成"
+              >
+                <RotateCcw size={13} />
+              </button>
+            )}
+            <CopyButton text={() => messagePlainText(message)} title="复制消息" />
           </div>
-        )}
 
-        {taskStatus && <TaskStatusCard status={taskStatus} />}
-        {artifacts.map((item, index) => (
-          <ArtifactCard
-            key={item.id || `${item.title || item.type}-${index}`}
-            artifact={item}
-            onOpen={() => onOpenArtifact(item)}
-          />
-        ))}
-        {deployment && !(deployment.inline || !deployment.url) && (
-          <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />
-        )}
+          {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={isUser} onJump={onJumpToMessage} />}
+
+          {content && (
+            <div className="rounded-[14px] bg-[#ECEAE6] px-3.5 py-2.5 text-[14px] leading-6 text-[#1F1D1B]">
+              <MarkdownMessage content={content} isUser={isUser} />
+            </div>
+          )}
+
+          {taskStatus && <TaskStatusCard status={taskStatus} />}
+          {artifacts.map((item, index) => (
+            <ArtifactCard
+              key={item.id || `${item.title || item.type}-${index}`}
+              artifact={item}
+              onOpen={() => onOpenArtifact(item)}
+            />
+          ))}
+          {deployment && !(deployment.inline || !deployment.url) && (
+            <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />
+          )}
+        </div>
       </div>
     </div>
   )
 }
+
+export default memo(MessageBubble)

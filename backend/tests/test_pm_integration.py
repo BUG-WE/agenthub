@@ -19,6 +19,16 @@ PLAN_PLAN = (
     '"tasks":[{"id":"t1","title":"draft","assignee":"Qwen","depends_on":[],"done_when":"drafted"}]}'
 )
 
+GRAPH_PLAN = (
+    '{"version":1,"strategy":"plan","goal":"ship",'
+    '"steps":[{"id":"t1","title":"draft","kind":"produce","depends_on":[],"done_when":"drafted"}]}'
+)
+
+GRAPH_SINGLE = (
+    '{"version":1,"strategy":"single","goal":"answer",'
+    '"steps":[{"id":"t1","title":"answer directly","kind":"answer","depends_on":[],"done_when":"answered"}]}'
+)
+
 OUT_OF_GROUP_PLAN = (
     '{"version":1,"strategy":"single","goal":"answer",'
     '"tasks":[{"id":"t1","title":"answer directly","assignee":"Claude","depends_on":[],"done_when":"answered"}]}'
@@ -58,8 +68,8 @@ class _Dispatcher(AgentDispatcher):
             content = f"{model_name} reply"
         return _Reply(content=content)
 
-    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None):
-        self.stream_calls.append({"model_name": model_name, "history": history, "user_content": user_content, "agent_override": agent_override, "synthetic": False})
+    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None, task_id=None):
+        self.stream_calls.append({"model_name": model_name, "history": history, "user_content": user_content, "agent_override": agent_override, "synthetic": False, "task_id": task_id})
         if self.replies:
             content = self.replies.pop(0)
         else:
@@ -123,6 +133,10 @@ def _task_plan_message_ids(payloads):
     return [payload["id"] for payload in payloads if payload.get("kind") == "task_plan"]
 
 
+def _compile_replies(plan_json=SINGLE_PLAN, graph_json=GRAPH_SINGLE, worker_reply="worker done"):
+    return [graph_json, plan_json, worker_reply]
+
+
 def test_flag_off_uses_legacy(monkeypatch):
     async def run():
         async def scenario(db_session, session):
@@ -146,15 +160,17 @@ def test_single_emits_note_then_one_agent(monkeypatch):
         async def scenario(db_session, session):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN, "worker done"])
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies())
 
             await dispatcher._run_group_flow(session, [], "please answer this", db_session)
 
-            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Qwen"]
+            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Orchestrator", "Qwen"]
             assert dispatcher.stream_calls[0]["synthetic"] is True
-            assert dispatcher.stream_calls[1]["synthetic"] is False
-            assert dispatcher.stream_calls[0]["agent_override"]["guided_json"]["title"] == "TaskPlan"
-            worker_prompt = "\n".join(message["content"] for message in dispatcher.stream_calls[1]["history"])
+            assert dispatcher.stream_calls[1]["synthetic"] is True
+            assert dispatcher.stream_calls[2]["synthetic"] is False
+            assert dispatcher.stream_calls[0]["agent_override"]["guided_json"]["title"] == "TaskGraph"
+            assert dispatcher.stream_calls[1]["agent_override"]["guided_json"]["title"] == "TaskPlan"
+            worker_prompt = "\n".join(message["content"] for message in dispatcher.stream_calls[2]["history"])
             assert "answer" in worker_prompt
             assert "answer directly" in worker_prompt
             assert '"strategy"' not in worker_prompt
@@ -195,12 +211,12 @@ def test_env_unset_defaults_to_pm_scheduler(monkeypatch):
         async def scenario(db_session, session):
             monkeypatch.delenv("AGENTHUB_USE_PM_SCHEDULER", raising=False)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN, "worker done"])
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies())
 
             await dispatcher._run_group_flow(session, [], "please answer this", db_session)
 
             assert dispatcher.legacy_calls == 0
-            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Qwen"]
+            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Orchestrator", "Qwen"]
             assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
             assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
             assert len(set(_task_plan_message_ids(manager.payloads))) == 1
@@ -220,7 +236,7 @@ def test_pm_planning_context_is_compacted(monkeypatch):
                 {"role": "assistant", "content": "PM scheduler fallback: old error", "sender": "AgentHub", "kind": "fallback"},
                 {"role": "assistant", "content": "recent useful clue", "sender": "Qwen", "kind": "message"},
             ]
-            dispatcher = _Dispatcher(replies=[SINGLE_PLAN, "worker done"])
+            dispatcher = _Dispatcher(replies=_compile_replies())
 
             await dispatcher._run_group_flow(session, history, "build a tiny thing", db_session)
 
@@ -245,19 +261,18 @@ def test_pm_planning_only_exposes_group_members(monkeypatch):
         async def scenario(db_session, session):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             session.agents = ["Orchestrator", "Qwen"]
-            dispatcher = _Dispatcher(replies=[SINGLE_PLAN, "worker done"])
+            dispatcher = _Dispatcher(replies=_compile_replies())
 
             await dispatcher._run_group_flow(session, [], "please write a short doc", db_session)
 
-            planning_call = dispatcher.stream_calls[0]
-            prompt_text = "\n".join(message["content"] for message in planning_call["history"])
-            system_prompt = planning_call["agent_override"]["system_prompt"]
-            assert "Qwen" in prompt_text
+            compile_call, route_call = dispatcher.stream_calls[:2]
+            prompt_text = "\n".join(message["content"] for message in compile_call["history"])
+            system_prompt = route_call["agent_override"]["system_prompt"]
             assert "Claude" not in prompt_text
             assert "BugWe" not in prompt_text
             assert "Qwen" in system_prompt
             assert "Claude" not in system_prompt
-            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Qwen"]
+            assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Orchestrator", "Qwen"]
 
         await _with_db(scenario)
 
@@ -280,18 +295,113 @@ def test_pm_planning_prompt_includes_group_member_tags(monkeypatch):
                 )
             )
             await db_session.flush()
-            dispatcher = _Dispatcher(replies=[SINGLE_PLAN, "worker done"])
+            dispatcher = _Dispatcher(replies=_compile_replies())
 
             await dispatcher._run_group_flow(session, [], "translate this and review code", db_session)
 
-            planning_call = dispatcher.stream_calls[0]
-            prompt_text = "\n".join(message["content"] for message in planning_call["history"])
-            system_prompt = planning_call["agent_override"]["system_prompt"]
-            combined = f"{system_prompt}\n{prompt_text}"
-            assert "- Qwen [标签: 翻译, 中文对话]" in combined
-            assert "- Codex [标签: 代码审查, 安全审查]" in combined
-            assert "Claude [标签:" not in combined
-            assert "Match each task to the member whose tags best fit the task type" in combined
+            route_call = dispatcher.stream_calls[1]
+            system_prompt = route_call["agent_override"]["system_prompt"]
+            assert "- Qwen [tags: 翻译, 中文对话]" in system_prompt
+            assert "- Codex [tags: 代码审查, 安全审查]" in system_prompt
+            assert "Claude [tags:" not in system_prompt
+            assert "whose tags best fit" in system_prompt
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_pm_compile_uses_task_graph_then_tag_router(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            session.agents = ["Orchestrator", "Qwen", "Codex"]
+            db_session.add(
+                AppSetting(
+                    key="agent_overrides",
+                    value={
+                        "Qwen": {"tags": ["文案写作", "中文对话"]},
+                        "Codex": {"tags": ["代码审查", "安全审查"]},
+                    },
+                )
+            )
+            await db_session.flush()
+            graph_json = (
+                '{"version":1,"strategy":"plan","goal":"完成代码任务",'
+                '"steps":['
+                '{"id":"t1","title":"补充单元测试代码","kind":"produce","depends_on":[],"done_when":"测试代码完成"},'
+                '{"id":"t2","title":"安全审查","kind":"review","depends_on":["t1"],"done_when":"给出安全审查意见"}'
+                ']}'
+            )
+            routed_plan_json = (
+                '{"version":1,"strategy":"plan","goal":"完成代码任务",'
+                '"tasks":['
+                '{"id":"t1","title":"补充单元测试代码","assignee":"Qwen","depends_on":[],"done_when":"测试代码完成"},'
+                '{"id":"t2","title":"安全审查","assignee":"Codex","depends_on":["t1"],"done_when":"给出安全审查意见"}'
+                ']}'
+            )
+            dispatcher = _Dispatcher(replies=[graph_json, routed_plan_json])
+
+            await dispatcher._run_group_flow(session, [], "补充单元测试，然后安全审查", db_session)
+
+            compile_call, route_call = dispatcher.stream_calls[:2]
+            assert compile_call["model_name"] == "Orchestrator"
+            assert compile_call["agent_override"]["guided_json"]["title"] == "TaskGraph"
+            assert "Do not assign agents" in compile_call["agent_override"]["system_prompt"]
+            assert "Qwen [tags:" not in "\n".join(message["content"] for message in compile_call["history"])
+            assert route_call["agent_override"]["guided_json"]["title"] == "TaskPlan"
+            assert "Current group member profiles" in route_call["agent_override"]["system_prompt"]
+            assert "Qwen [tags:" in route_call["agent_override"]["system_prompt"]
+            plan = dispatcher.scheduler_runs[0]
+            assert [(task.id, task.assignee, task.depends_on) for task in plan.tasks] == [
+                ("t1", "Qwen", []),
+                ("t2", "Codex", ["t1"]),
+            ]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_pm_router_shape_drift_falls_back_to_local_tag_routing(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            session.agents = ["Orchestrator", "Qwen", "Codex"]
+            db_session.add(
+                AppSetting(
+                    key="agent_overrides",
+                    value={
+                        "Qwen": {"tags": ["中文对话"]},
+                        "Codex": {"tags": ["代码审查", "安全审查"]},
+                    },
+                )
+            )
+            await db_session.flush()
+            graph_json = (
+                '{"version":1,"strategy":"plan","goal":"完成代码任务",'
+                '"steps":['
+                '{"id":"t1","title":"补充单元测试代码","kind":"produce","depends_on":[],"done_when":"测试代码完成"},'
+                '{"id":"t2","title":"安全审查","kind":"review","depends_on":["t1"],"done_when":"给出安全审查意见"}'
+                ']}'
+            )
+            drift_plan_json = (
+                '{"version":1,"strategy":"plan","goal":"完成代码任务",'
+                '"tasks":['
+                '{"id":"t1","title":"改写了标题","assignee":"Qwen","depends_on":[],"done_when":"测试代码完成"},'
+                '{"id":"t2","title":"安全审查","assignee":"Qwen","depends_on":[],"done_when":"给出安全审查意见"}'
+                ']}'
+            )
+            dispatcher = _Dispatcher(replies=[graph_json, drift_plan_json])
+
+            await dispatcher._run_group_flow(session, [], "补充单元测试，然后安全审查", db_session)
+
+            plan = dispatcher.scheduler_runs[0]
+            assert [task.title for task in plan.tasks] == ["补充单元测试代码", "安全审查"]
+            assert plan.tasks[1].depends_on == ["t1"]
+            assert plan.tasks[1].assignee == "Codex"
 
         await _with_db(scenario)
 
@@ -304,7 +414,7 @@ def test_pm_rejects_out_of_group_assignee(monkeypatch):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             session.agents = ["Orchestrator", "Qwen"]
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[OUT_OF_GROUP_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=[GRAPH_SINGLE, OUT_OF_GROUP_PLAN])
 
             await dispatcher._run_group_flow(session, [], "please write a short doc", db_session)
 
@@ -378,7 +488,7 @@ def test_plan_runs_scheduler(monkeypatch):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[PLAN_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=[GRAPH_PLAN, PLAN_PLAN])
 
             await dispatcher._run_group_flow(session, [], "build this", db_session)
 
@@ -399,7 +509,7 @@ def test_explicit_pipeline_single_is_rewritten_to_plan(monkeypatch):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply=""))
 
             await dispatcher._run_group_flow(session, [], "设计积分系统表结构→写SQL→审查", db_session)
 
@@ -426,7 +536,7 @@ def test_review_pipeline_prefers_different_member_from_creator(monkeypatch):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply=""))
 
             await dispatcher._run_group_flow(session, [], "write SQL -> review SQL", db_session)
 
@@ -449,7 +559,7 @@ def test_parallel_request_single_is_rewritten_to_parallel_plan(monkeypatch):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[SINGLE_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply=""))
 
             await dispatcher._run_group_flow(
                 session,
@@ -482,7 +592,7 @@ def test_chinese_request_localizes_english_pm_plan(monkeypatch):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[PLAN_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=[GRAPH_PLAN, PLAN_PLAN])
 
             await dispatcher._run_group_flow(session, [], "请写一份中文活动方案", db_session)
 
@@ -572,7 +682,7 @@ def test_runtime_failure_does_not_fallback(monkeypatch):
 
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", RuntimeFailureScheduler)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[PLAN_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=[GRAPH_PLAN, PLAN_PLAN])
 
             try:
                 await dispatcher._run_group_flow(session, [], "build this", db_session)
@@ -603,7 +713,7 @@ def test_runtime_value_error_does_not_fallback(monkeypatch):
 
             monkeypatch.setattr("backend.services.dispatcher.PMScheduler", RuntimeValueErrorScheduler)
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=[PLAN_PLAN])
+            dispatcher = _Dispatcher(manager=manager, replies=[GRAPH_PLAN, PLAN_PLAN])
 
             try:
                 await dispatcher._run_group_flow(session, [], "build this", db_session)

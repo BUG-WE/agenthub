@@ -16,13 +16,15 @@ from ..database import AsyncSessionLocal
 from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
 from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
-from .pm.compat import parse_plan_json
+from .pm.compat import parse_plan_json, parse_task_graph_json
 from .pm.executor import TaskStatus, build_worker_prompt
 from .pm.flags import use_pm_scheduler
+from .pm.prompts.router import build_router_messages, build_router_system_prompt
+from .pm.prompts.task_graph import build_task_graph_messages, build_task_graph_system_prompt
 from .pm.scheduler import PMScheduler
-from .pm.schema import Strategy, Task, TaskPlan
+from .pm.schema import Strategy, Task, TaskGraph, TaskPlan
 from .pm.validator import ValidationError as PMValidationError
-from .pm.validator import validate_plan
+from .pm.validator import validate_plan, validate_task_graph
 
 
 class BroadcastManager(Protocol):
@@ -111,6 +113,10 @@ def _plan_to_payload(plan: TaskPlan) -> dict[str, Any]:
     return plan.model_dump(mode="json")
 
 
+def _graph_to_payload(graph: TaskGraph) -> dict[str, Any]:
+    return graph.model_dump(mode="json")
+
+
 def _set_task_plan_status(payload: dict[str, Any], task_id: str, status: Any, error: str | None) -> None:
     status_value = getattr(status, "value", status)
     for task_payload in payload.get("tasks", []):
@@ -175,6 +181,40 @@ def _agent_with_system_prompt(agent: Any, system_prompt: str) -> Any:
         "api_key": getattr(agent, "api_key", ""),
         "custom": getattr(agent, "custom", False),
     }
+
+
+def _task_graph_to_unassigned_plan(graph: TaskGraph, assignee: str) -> TaskPlan:
+    return TaskPlan(
+        version=1,
+        strategy=graph.strategy,
+        goal=graph.goal,
+        tasks=[
+            Task(
+                id=step.id,
+                title=step.title,
+                assignee=assignee,
+                depends_on=list(step.depends_on),
+                done_when=step.done_when,
+            )
+            for step in graph.steps
+        ],
+    )
+
+
+def _plan_shape_differs_from_graph(plan: TaskPlan, graph: TaskGraph) -> bool:
+    if plan.version != graph.version or plan.strategy is not graph.strategy or plan.goal != graph.goal:
+        return True
+    if len(plan.tasks) != len(graph.steps):
+        return True
+    for task, step in zip(plan.tasks, graph.steps):
+        if (
+            task.id != step.id
+            or task.title != step.title
+            or task.depends_on != step.depends_on
+            or task.done_when != step.done_when
+        ):
+            return True
+    return False
 
 
 def _agent_avatar(agent: Any, fallback_name: str) -> str:
@@ -283,6 +323,38 @@ def _pick_member_for_text(text: str, member_names: list[str], fallback: str, avo
     return candidates[0]
 
 
+def _profile_tag_text(profile: dict[str, Any]) -> str:
+    return " ".join(str(tag).lower() for tag in list(profile.get("tags") or []))
+
+
+def _profile_name(profile: dict[str, Any]) -> str:
+    return str(profile.get("name") or "").strip()
+
+
+def _profile_score_for_task(profile: dict[str, Any], task: Task) -> int:
+    text = _task_match_text(task).lower()
+    tags = _profile_tag_text(profile)
+    score = 0
+    for token in ("翻译", "中文", "translation", "translate"):
+        if token in text and token in tags:
+            score += 3
+    for token in ("文案", "写作", "copy", "writing"):
+        if token in text and token in tags:
+            score += 3
+    for token in ("代码", "生成", "实现", "code", "implement"):
+        if token in text and token in tags:
+            score += 3
+    for token in ("审查", "审核", "安全", "review", "audit", "security"):
+        if token in text and token in tags:
+            score += 4
+    for token in ("方案", "架构", "设计", "推理", "architecture", "design", "reasoning"):
+        if token in text and token in tags:
+            score += 3
+    if _is_review_like_task(task) and ("审查" in tags or "review" in tags or "audit" in tags):
+        score += 2
+    return score
+
+
 def _task_match_text(task: Task) -> str:
     return f"{task.title}\n{task.done_when}"
 
@@ -312,57 +384,8 @@ def _replace_task_dependencies(task: Task, depends_on: list[str]) -> Task:
     )
 
 
-def _agent_profiles_roster(profiles: list[dict[str, Any]]) -> str:
-    lines: list[str] = []
-    for profile in profiles:
-        name = str(profile.get("name") or "").strip()
-        if not name:
-            continue
-        tags = _clean_agent_tags(list(profile.get("tags") or []))
-        tag_text = ", ".join(tags) if tags else "无"
-        description = str(profile.get("description") or "").strip()
-        line = f"- {name} [标签: {tag_text}]"
-        if description:
-            line += f" — {description}"
-        lines.append(line)
-    return "\n".join(lines) if lines else "- (none) [标签: 无]"
-
-
 def _profile_names(profiles: list[dict[str, Any]]) -> set[str]:
     return {str(profile.get("name")) for profile in profiles if str(profile.get("name") or "").strip()}
-
-
-def _pm_orchestrator_system_prompt(available_profiles: list[dict[str, Any]]) -> str:
-    names = ", ".join(sorted(_profile_names(available_profiles))) or "(none)"
-    roster = _agent_profiles_roster(available_profiles)
-    return (
-        "You are AgentHub's project manager (Orchestrator).\n"
-        "Strategy rules: use strategy=\"single\" when ONE agent's specialty can produce a coherent result in a "
-        "single reply. Comparing or ranking several items, listing pros/cons, debating both sides, or doing "
-        "outline -> write -> polish within the same specialty are single tasks. Never fan one specialty out into "
-        "multiple same-agent parallel tasks. Use strategy=\"plan\" only for multiple DIFFERENT specialties: serial "
-        "handoff, independent work by different agents, or produce -> different-agent review/audit/check. "
-        "Independent parallel tasks must use depends_on=[]. Do not add artificial dependencies.\n"
-        "Prefer strategy=\"single\" for greetings, simple questions, translation, and tasks one agent can handle well. "
-        "Use strategy=\"plan\" for explicit pipelines using ->, →, then, 然后, 再, or 最后, and for any request that asks "
-        "one worker to create/generate/write something and another step to review/audit/check it.\n"
-        f"Current group member profiles:\n{roster}\n"
-        f"Current group members available as assignees: {names}.\n"
-        "Match each task to the member whose tags best fit the task type. "
-        "Assign review/audit/check tasks to a different member than the creator when possible. "
-        "Every tasks[].assignee must exactly match one of the listed members. "
-        "Never assign a task to an agent that is not in this group.\n"
-        "If the user asks several tasks to be done simultaneously/in parallel/separately, create one independent "
-        "task per work item with depends_on=[]. If the user also asks for a final summary/report, add a final "
-        "synthesis task that depends on those independent tasks.\n"
-        "Write goal, tasks[].title, and tasks[].done_when in the same natural language as the user's request. "
-        "For Chinese user requests, these fields must be Chinese. Keep agent names unchanged.\n"
-        "Return only one JSON object, with no markdown fences and no text outside JSON:\n"
-        "{\"version\":1,\"strategy\":\"single\"|\"plan\",\"goal\":\"one sentence goal\","
-        "\"tasks\":[{\"id\":\"t1\",\"title\":\"...\",\"assignee\":\"one listed member\",\"depends_on\":[],\"done_when\":\"...\"}]}\n"
-        "For single, tasks must contain exactly one task. Total tasks must be at most 6. "
-        "Use depends_on to serialize tasks that modify the same artifact. If unsure, choose single."
-    )
 
 
 def _looks_like_implicit_thinking(buffer: str) -> bool:
@@ -540,23 +563,40 @@ class AgentDispatcher:
         try:
             available_profiles = await self._available_agent_profiles(db_session, session)
             available_agents = _profile_names(available_profiles)
-            planning_history = self._build_pm_planning_messages(history, user_content, available_profiles)
             if _is_simple_greeting(user_content):
                 plan = self._simple_single_plan(user_content, available_agents)
             else:
                 orchestrator_meta = await self._resolve_agent(db_session, "Orchestrator")
-                orchestrator_override = _agent_with_system_prompt(
+                graph_override = _agent_with_system_prompt(
                     orchestrator_meta,
-                    _pm_orchestrator_system_prompt(available_profiles),
+                    build_task_graph_system_prompt(),
                 )
-                orchestrator = await self._collect_agent_reply(
+                graph_reply = await self._collect_agent_reply(
                     model_name="Orchestrator",
-                    history=planning_history,
+                    history=self._build_task_graph_messages(history, user_content),
                     user_content="",
                     db_session=db_session,
-                    agent_override=_agent_with_guided_json(orchestrator_override, TaskPlan.model_json_schema()),
+                    agent_override=_agent_with_guided_json(graph_override, TaskGraph.model_json_schema()),
                 )
-                plan = parse_plan_json(orchestrator.content)
+                graph = parse_task_graph_json(graph_reply.content)
+                validate_task_graph(graph)
+
+                router_override = _agent_with_system_prompt(
+                    orchestrator_meta,
+                    build_router_system_prompt(available_profiles),
+                )
+                router = await self._collect_agent_reply(
+                    model_name="Orchestrator",
+                    history=build_router_messages(_graph_to_payload(graph)),
+                    user_content="",
+                    db_session=db_session,
+                    agent_override=_agent_with_guided_json(router_override, TaskPlan.model_json_schema()),
+                )
+                plan = parse_plan_json(router.content)
+                validate_plan(plan, available_agents)
+                if _plan_shape_differs_from_graph(plan, graph):
+                    plan = _task_graph_to_unassigned_plan(graph, self._default_assignee(available_agents))
+                    plan = self._route_plan_by_tags(plan, available_profiles)
             plan = self._enforce_explicit_parallel_plan(plan, user_content, available_agents)
             plan = self._enforce_explicit_pipeline_plan(plan, user_content, available_agents)
             plan = self._localize_plan_labels(plan, user_content)
@@ -601,6 +641,7 @@ class AgentDispatcher:
                     history=prompt,
                     user_content="",
                     db_session=db_session,
+                    task_id=task.id,
                 )
             except Exception as exc:
                 message = str(exc)
@@ -616,7 +657,7 @@ class AgentDispatcher:
             session=session,
             session_factory=AsyncSessionLocal,
             available_agents=available_agents,
-            history=planning_history,
+            history=self._pm_recent_context(history, user_content),
             status_callback=update_current_task_status,
         )
         await scheduler.run(plan)
@@ -629,6 +670,7 @@ class AgentDispatcher:
         user_content: str,
         db_session: AsyncSession,
         agent_override: Any | None = None,
+        task_id: str | None = None,
     ) -> _StreamState:
         prompt_messages = self._build_prompt_messages(history, user_content)
         state = _StreamState()
@@ -639,6 +681,7 @@ class AgentDispatcher:
             sender=model_name,
             avatar=_agent_avatar(agent_meta, model_name) if agent_meta else avatar_for_sender(model_name),
             content="",
+            task_id=task_id,
             is_user=False,
             task_status=None,
             artifact=None,
@@ -858,42 +901,20 @@ class AgentDispatcher:
             )
         return profiles
 
-    def _build_pm_planning_messages(self, history: list[dict[str, Any]], user_content: str, available_profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        recent = _compact_recent_messages(
+    def _pm_recent_context(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+        return _compact_recent_messages(
             history,
             user_content,
             limit=_PM_CONTEXT_MESSAGE_LIMIT,
             char_limit=_PM_CONTEXT_CHAR_LIMIT,
             total_char_limit=_PM_CONTEXT_TOTAL_CHAR_LIMIT,
         )
-        available_agents = _profile_names(available_profiles)
-        lines = [
-            "Plan the next group-chat response for the current user request.",
-            "Current group member profiles:",
-            _agent_profiles_roster(available_profiles),
-            f"Current group members available for tasks[].assignee: {', '.join(sorted(available_agents)) or '(none)'}",
-            "Use only the current group members above. Do not assign agents outside this group.",
-            "Match each task to the member whose tags best fit the task type.",
-            "Assign review/audit/check tasks to a different member than the creator when possible.",
-            "Use the same natural language as the user's request for goal, tasks[].title, and tasks[].done_when. "
-            "If the user writes Chinese, these fields must be Chinese. Keep agent names unchanged.",
-            f"Current user request: {_trim_prompt_text(user_content, 1000) or '(attachment)'}",
-        ]
-        if recent:
-            lines.append("Recent context, summarized and truncated:")
-            for message in recent:
-                sender = message.get("sender") or message.get("role") or "unknown"
-                lines.append(f"- {sender}: {message['content']}")
-        lines.append(
-            "Return only TaskPlan JSON. Prefer strategy=\"single\" unless the current request truly needs multiple "
-            "different specialties. Comparing/ranking several items, debating both sides, or outline -> write -> polish "
-            "within one specialty are single. Use strategy=\"plan\" for explicit pipelines (->, then, 然后, 再, 最后) "
-            "and for create/generate/write plus review/audit/check requests. Independent parallel tasks must use "
-            "depends_on=[]."
-            " If the user says tasks should happen simultaneously/in parallel/separately, make those work items "
-            "independent tasks. If a final report/summary is requested, add a final synthesis task depending on them."
+
+    def _build_task_graph_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+        return build_task_graph_messages(
+            self._pm_recent_context(history, user_content),
+            _trim_prompt_text(user_content, 1000),
         )
-        return [{"role": "user", "content": "\n".join(lines), "sender": "User"}]
 
     def _build_legacy_fallback_history(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
         return _compact_recent_messages(
@@ -905,7 +926,7 @@ class AgentDispatcher:
         )
 
     def _simple_single_plan(self, user_content: str, available_agents: set[str]) -> TaskPlan:
-        assignee = "Qwen" if "Qwen" in available_agents else next((name for name in sorted(available_agents) if name != "Orchestrator"), "Orchestrator")
+        assignee = self._default_assignee(available_agents)
         chinese = _prefers_chinese(user_content)
         return TaskPlan(
             version=1,
@@ -921,6 +942,56 @@ class AgentDispatcher:
                 )
             ],
         )
+
+    def _default_assignee(self, available_agents: set[str]) -> str:
+        return "Qwen" if "Qwen" in available_agents else next((name for name in sorted(available_agents) if name != "Orchestrator"), "Orchestrator")
+
+    def _route_plan_by_tags(self, plan: TaskPlan, available_profiles: list[dict[str, Any]]) -> TaskPlan:
+        if not available_profiles:
+            return plan
+
+        profile_by_name = {_profile_name(profile): profile for profile in available_profiles if _profile_name(profile)}
+        member_names = list(profile_by_name)
+        assignee_by_task_id: dict[str, str] = {}
+        tasks: list[Task] = []
+
+        for task in plan.tasks:
+            avoid: str | None = None
+            if _is_review_like_task(task):
+                for dep_id in task.depends_on:
+                    if dep_id in assignee_by_task_id:
+                        avoid = assignee_by_task_id[dep_id]
+                        break
+
+            scored = [
+                (name, _profile_score_for_task(profile_by_name[name], task))
+                for name in member_names
+            ]
+            best_overall_name, best_overall_score = max(
+                scored,
+                key=lambda item: (item[1], -member_names.index(item[0])),
+            )
+            non_avoided = [item for item in scored if item[0] != avoid] or scored
+            best_non_avoided_name, best_non_avoided_score = max(
+                non_avoided,
+                key=lambda item: (item[1], -member_names.index(item[0])),
+            )
+            if avoid and best_overall_name == avoid and best_overall_score > best_non_avoided_score:
+                best_name = best_overall_name
+            else:
+                best_name = best_non_avoided_name
+            assignee_by_task_id[task.id] = best_name
+            tasks.append(
+                Task(
+                    id=task.id,
+                    title=task.title,
+                    assignee=best_name,
+                    depends_on=list(task.depends_on),
+                    done_when=task.done_when,
+                )
+            )
+
+        return TaskPlan(version=plan.version, strategy=plan.strategy, goal=plan.goal, tasks=tasks)
 
     def _localize_plan_labels(self, plan: TaskPlan, user_content: str) -> TaskPlan:
         if not _prefers_chinese(user_content):

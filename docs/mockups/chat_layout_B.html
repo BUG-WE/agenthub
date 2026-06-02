@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AgentHub · 方案B 双栏布局原型</title>
+<style>
+  :root{
+    --bg:#FAFAF9; --surface:#FFFFFF; --surface-2:#F6F4F1; --panel:#F8F6F3;
+    --border:#ECE9E4; --border-strong:#DED9D2;
+    --text:#1F1D1B; --text-2:#6B6660; --text-3:#9A938B;
+    --accent:#C96442; --ok:#4F9D69; --fail:#C2554D; --blocked:#C08A2D;
+    --user-bubble:#ECEAE6; --radius:12px;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+
+  .app{display:flex;height:100vh;max-width:1180px;margin:0 auto;border-left:1px solid var(--border);border-right:1px solid var(--border);background:var(--surface);}
+
+  /* ── main chat column ── */
+  .chat{flex:1;display:flex;flex-direction:column;min-width:0;}
+  .chat-head{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--border);}
+  .chat-head .title{font-weight:600;font-size:14px;}
+  .chat-head .members{margin-left:auto;display:flex;}
+  .chat-head .members .avatar{margin-left:-6px;border:2px solid var(--surface);}
+  .stream{flex:1;overflow:auto;padding:18px 20px 28px;}
+
+  /* ── side task panel ── */
+  .panel{width:312px;flex:none;border-left:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;}
+  .panel-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border);font-size:13px;font-weight:600;}
+  .panel-head .badge{font-family:var(--mono);font-size:11px;color:var(--text-2);border:1px solid var(--border-strong);border-radius:999px;padding:1px 8px;font-weight:400;}
+  .panel-body{flex:1;overflow:auto;padding:14px 14px 24px;}
+  .panel-goal{font-size:12px;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:14px;}
+  .panel-section{font-size:11px;color:var(--text-3);letter-spacing:.04em;text-transform:uppercase;margin:6px 2px 8px;}
+
+  /* avatars */
+  .avatar-wrap{position:relative;flex:none;}
+  .avatar{width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:16px;border:1px solid var(--border);}
+  .avatar.sm{width:22px;height:22px;font-size:12px;}
+  .avatar.bugwe{background:#E8F2EA;} .avatar.codex{background:#EAEEF6;} .avatar.claude{background:#F3ECE5;}
+  .avatar.qwen{background:#E9F0EF;} .avatar.orch{background:#F6E9E3;} .avatar.user{background:#E6E9F0;}
+  .avatar-badge{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;border:2px solid var(--panel);}
+  .b-running{background:var(--accent);animation:pulse 1.3s ease-in-out infinite;}
+  .b-ok{background:var(--ok);} .b-pending{background:var(--text-3);} .b-failed{background:var(--fail);} .b-blocked{background:var(--blocked);}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(201,100,66,.5);}50%{box-shadow:0 0 0 4px rgba(201,100,66,0);}}
+
+  /* chat rows */
+  .row-user{display:flex;justify-content:flex-end;align-items:flex-start;gap:8px;margin:16px 0;}
+  .bubble-user{background:var(--user-bubble);padding:10px 14px;border-radius:14px 14px 4px 14px;max-width:74%;}
+  .row-agent{display:flex;align-items:flex-start;gap:10px;margin:16px 0;}
+  .ab{min-width:0;max-width:80%;}
+  .ameta{font-size:12px;color:var(--text-2);font-weight:600;margin:1px 0 5px;}
+  .ameta .role{color:var(--text-3);font-weight:400;}
+  .bubble{background:var(--surface);border:1px solid var(--border);border-radius:4px 14px 14px 14px;padding:10px 14px;}
+  .bubble .chip{font-size:12px;font-weight:600;border:1px solid var(--border-strong);border-radius:999px;padding:1px 8px;}
+  .bubble code{font-family:var(--mono);background:var(--surface-2);padding:1px 5px;border-radius:4px;font-size:12px;}
+
+  /* foldable agent output */
+  details.fold{background:var(--surface);border:1px solid var(--border);border-radius:4px 14px 14px 14px;overflow:hidden;}
+  details.fold > summary{display:flex;align-items:center;gap:8px;padding:9px 13px;cursor:pointer;list-style:none;font-size:13px;color:var(--text-2);}
+  details.fold > summary::-webkit-details-marker{display:none;}
+  details.fold .sumtitle{color:var(--text);font-weight:500;}
+  details.fold .sumprev{color:var(--text-3);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;}
+  details.fold .chev{margin-left:auto;color:var(--text-3);font-size:12px;}
+  details.fold .foldbody{padding:4px 14px 13px;border-top:1px solid var(--border);font-size:13.5px;}
+
+  .typing{display:inline-flex;gap:3px;align-items:center;vertical-align:middle;}
+  .typing span{width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.7;animation:bounce 1.2s infinite;}
+  .typing span:nth-child(2){animation-delay:.15s;}.typing span:nth-child(3){animation-delay:.3s;}
+  @keyframes bounce{0%,60%,100%{transform:translateY(0);opacity:.4;}30%{transform:translateY(-3px);opacity:.9;}}
+
+  .panel-link{display:inline-flex;align-items:center;gap:4px;color:var(--accent);font-size:12px;margin-top:6px;cursor:pointer;}
+
+  /* panel task items */
+  .pgroup{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px;}
+  .pgroup .ptitle{font-size:11px;color:var(--text-3);padding:5px 6px;}
+  .pitem{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;}
+  .pitem + .pitem{margin-top:2px;}
+  .pitem .pname{font-size:13px;font-weight:600;}
+  .pitem .pstat{margin-left:auto;font-size:11px;color:var(--text-3);}
+  .pitem .pstat.r{color:var(--accent);} .pitem .pstat.o{color:var(--ok);} .pitem .pstat.f{color:var(--fail);} .pitem .pstat.b{color:var(--blocked);}
+  .pitem.run{background:rgba(201,100,66,.05);}
+  .pconn{display:flex;align-items:center;gap:6px;color:var(--text-3);font-size:12px;margin:8px 0 8px 10px;}
+  .pconn .arr{color:var(--border-strong);}
+  .pfoot{margin-top:14px;border-top:1px solid var(--border);padding-top:10px;font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:4px;}
+  .pfoot .k{color:var(--text-3);}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ════════ 主栏：聊天流 ════════ -->
+  <div class="chat">
+    <div class="chat-head">
+      <span class="title"># 支付模块评审组</span>
+      <span class="members">
+        <span class="avatar orch sm" title="Orchestrator">🤖</span>
+        <span class="avatar bugwe sm">🐛</span>
+        <span class="avatar codex sm">🔍</span>
+        <span class="avatar claude sm">🧠</span>
+        <span class="avatar qwen sm">💬</span>
+      </span>
+    </div>
+
+    <div class="stream">
+
+      <div class="row-user">
+        <div class="bubble-user">审查这段支付下单代码，补单元测试、查安全、评架构，最后汇总成评审报告</div>
+        <span class="avatar-wrap"><span class="avatar user">🙂</span></span>
+      </div>
+
+      <!-- PM 的对话式派单决定（不是任务板） -->
+      <div class="row-agent">
+        <span class="avatar-wrap"><span class="avatar orch">🤖</span></span>
+        <div class="ab">
+          <div class="ameta">Orchestrator <span class="role">· 项目协调</span></div>
+          <div class="bubble">
+            这块我拆成 3 件并行：<span class="chip">BugWe</span> 补测试、<span class="chip">Codex</span> 查安全、<span class="chip">Claude</span> 评架构，完成后让 <span class="chip">Qwen</span> 汇总。
+            <div class="panel-link">→ 右侧任务面板看实时进度</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 各 agent 最终产出 = 各自独立可折叠气泡 -->
+      <div class="row-agent">
+        <span class="avatar-wrap"><span class="avatar bugwe">🐛</span><span class="avatar-badge b-ok"></span></span>
+        <div class="ab">
+          <div class="ameta">BugWe <span class="role">· 补单元测试</span></div>
+          <details class="fold">
+            <summary><span class="sumtitle">已交付</span><span class="sumprev">新增 8 个用例：正常下单 / 优惠券 / 异常金额…</span><span class="chev">▸ 展开</span></summary>
+            <div class="foldbody">已生成 <code>test_create_order.py</code>，含 8 个用例，覆盖正常、优惠券、异常金额、并发重复提交……</div>
+          </details>
+        </div>
+      </div>
+
+      <div class="row-agent">
+        <span class="avatar-wrap"><span class="avatar codex">🔍</span><span class="avatar-badge b-ok"></span></span>
+        <div class="ab">
+          <div class="ameta">Codex <span class="role">· 安全审查</span></div>
+          <details class="fold">
+            <summary><span class="sumtitle">已交付</span><span class="sumprev">发现 SQL 注入、回调地址可指定等 3 项高危…</span><span class="chev">▸ 展开</span></summary>
+            <div class="foldbody">2.5 字符串拼接 SQL → 注入风险，应参数化；2.6 回调地址不应由客户端指定（SSRF / 劫持）……</div>
+          </details>
+        </div>
+      </div>
+
+      <!-- Claude 还在输入 -->
+      <div class="row-agent">
+        <span class="avatar-wrap"><span class="avatar claude">🧠</span><span class="avatar-badge b-running"></span></span>
+        <div class="ab">
+          <div class="ameta">Claude <span class="role">· 架构评估</span></div>
+          <div class="bubble"><span class="typing"><span></span><span></span><span></span></span> 正在评估并发与模块解耦…</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ════════ 右侧：实时任务面板 ════════ -->
+  <div class="panel">
+    <div class="panel-head">📋 任务进度 <span class="badge">plan</span></div>
+    <div class="panel-body">
+      <div class="panel-goal">目标：评审支付下单接口（测试 / 安全 / 架构 → 汇总）</div>
+
+      <div class="panel-section">并行执行</div>
+      <div class="pgroup">
+        <div class="ptitle">并行组 · 3 个任务（同层无依赖）</div>
+        <div class="pitem">
+          <span class="avatar-wrap"><span class="avatar bugwe sm">🐛</span><span class="avatar-badge b-ok"></span></span>
+          <span class="pname">BugWe</span><span class="pstat o">✓ 完成</span>
+        </div>
+        <div class="pitem">
+          <span class="avatar-wrap"><span class="avatar codex sm">🔍</span><span class="avatar-badge b-ok"></span></span>
+          <span class="pname">Codex</span><span class="pstat o">✓ 完成</span>
+        </div>
+        <div class="pitem run">
+          <span class="avatar-wrap"><span class="avatar claude sm">🧠</span><span class="avatar-badge b-running"></span></span>
+          <span class="pname">Claude</span><span class="pstat r">◍ 进行中</span>
+        </div>
+      </div>
+
+      <div class="pconn"><span class="arr">↓</span> 全部完成后汇总</div>
+
+      <div class="pgroup">
+        <div class="pitem">
+          <span class="avatar-wrap"><span class="avatar qwen sm">💬</span><span class="avatar-badge b-pending"></span></span>
+          <span class="pname">Qwen</span><span class="pstat">◌ 等待依赖</span>
+        </div>
+      </div>
+
+      <div class="pfoot">
+        <div><span class="k">策略：</span>plan（3 并行 + 1 汇总）</div>
+        <div><span class="k">轮次：</span>第 1 轮 / 最多 3</div>
+        <div><span class="k">用时：</span>8s</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<p style="max-width:1180px;margin:14px auto 40px;color:#9A938B;font-size:12px;font-style:italic;padding:0 20px;">
+方案 B：<b>主栏=纯 IM 对话</b>（用户 / PM 派单决定 / 各 agent 最终产出独立可折叠气泡 / Claude 实时打字）；
+<b>右栏=实时任务面板</b>（DAG 并行组、每任务 ok/进行/等待/失败、策略与轮次）。任务板从聊天流移到侧栏，聊天流保持轻量。
+</p>
+</body>
+</html>

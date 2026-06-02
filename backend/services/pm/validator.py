@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from .schema import Strategy, Task, TaskPlan, Verdict
+from .schema import Strategy, Task, TaskGraph, TaskPlan, Verdict
 
 
 class ValidationError(Exception):
@@ -15,6 +15,22 @@ def validate_plan(plan: TaskPlan, available_agents: set[str]) -> None:
     if plan.strategy is Strategy.SINGLE and len(plan.tasks) != 1:
         raise ValidationError("single strategy requires exactly one task")
     _validate_tasks(plan.tasks, available_agents)
+
+
+def validate_task_graph(graph: TaskGraph) -> None:
+    if graph.strategy is Strategy.SINGLE and len(graph.steps) != 1:
+        raise ValidationError("single strategy requires exactly one step")
+    task_like = [
+        Task(
+            id=step.id,
+            title=step.title,
+            assignee="_graph",
+            depends_on=step.depends_on,
+            done_when=step.done_when,
+        )
+        for step in graph.steps
+    ]
+    _validate_tasks(task_like, {"_graph"})
 
 
 def validate_verdict(

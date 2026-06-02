@@ -103,16 +103,44 @@ class TaskGraphExecutor:
         tasks: list[Task],
         prior_results: dict[str, TaskResult],
     ) -> dict[str, TaskResult]:
-        layers = _topological_layers(tasks, external_task_ids=set(prior_results))
+        _topological_layers(tasks, external_task_ids=set(prior_results))
+        task_by_id = {task.id: task for task in tasks}
         results: dict[str, TaskResult] = dict(prior_results)
         current_results: dict[str, TaskResult] = {}
+        pending_deps: dict[str, set[str]] = {}
+        children: dict[str, list[str]] = defaultdict(list)
+        external_ids = set(prior_results)
 
-        for layer in layers:
-            layer_results = await asyncio.gather(*(self._run_task(task, results) for task in layer))
-            async with self._result_lock:
-                for result in layer_results:
+        for task in tasks:
+            deps = {dep_id for dep_id in task.depends_on if dep_id not in external_ids}
+            pending_deps[task.id] = deps
+            for dep_id in deps:
+                children[dep_id].append(task.id)
+
+        running: dict[asyncio.Task[TaskResult], str] = {}
+
+        def schedule(task_id: str) -> None:
+            running[asyncio.create_task(self._run_task(task_by_id[task_id], results))] = task_id
+
+        for task_id, deps in pending_deps.items():
+            if not deps:
+                schedule(task_id)
+
+        while running:
+            done, _pending = await asyncio.wait(running.keys(), return_when=asyncio.FIRST_COMPLETED)
+            for finished in done:
+                task_id = running.pop(finished)
+                result = await finished
+                newly_ready: list[str] = []
+                async with self._result_lock:
                     results[result.task_id] = result
                     current_results[result.task_id] = result
+                    for child_id in children[task_id]:
+                        pending_deps[child_id].discard(task_id)
+                        if not pending_deps[child_id]:
+                            newly_ready.append(child_id)
+                for child_id in newly_ready:
+                    schedule(child_id)
 
         return current_results
 
@@ -154,6 +182,7 @@ class TaskGraphExecutor:
                     history=prompt,
                     user_content="",
                     db_session=branch_db,
+                    task_id=task.id,
                 )
                 await _finalize_session(branch_db)
             await self._emit_status(task, TaskStatus.OK, None)

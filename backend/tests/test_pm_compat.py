@@ -1,6 +1,6 @@
 import pytest
 
-from backend.services.pm.compat import parse_plan_json, parse_verdict_json
+from backend.services.pm.compat import parse_plan_json, parse_task_graph_json, parse_verdict_json
 
 
 PLAN_JSON = """
@@ -43,3 +43,12 @@ def test_parse_verdict():
     verdict = parse_verdict_json('{"verdict": "done"}')
 
     assert verdict.verdict == "done"
+
+
+def test_parse_task_graph():
+    graph = parse_task_graph_json(
+        '{"version":1,"strategy":"plan","goal":"ship",'
+        '"steps":[{"id":"t1","title":"Draft","kind":"produce","depends_on":[],"done_when":"drafted"}]}'
+    )
+
+    assert graph.steps[0].kind == "produce"

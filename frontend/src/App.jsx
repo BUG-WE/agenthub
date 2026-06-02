@@ -159,6 +159,7 @@ function normalizeMessage(message) {
     avatar: message.avatar,
     content: message.content,
     kind: message.kind || 'message',
+    taskId: message.task_id || null,
     isUser: message.is_user,
     taskStatus: message.task_status || null,
     artifact: attachMessageIdToArtifact(message.artifact, message.id),
@@ -966,14 +967,12 @@ export default function App() {
           onSearchMessages={handleSearchMessages}
         />
       )}
-      {drawerArtifact && (
-        <ArtifactDrawer
-          artifact={drawerArtifact}
-          onClose={() => setDrawerArtifact(null)}
-          onUpdate={handleUpdateArtifact}
-          applyContext={buildApplyContext(drawerArtifact, messagesBySession, patchResults, patchPending, patchError, handleApplyPatch)}
-        />
-      )}
+      <ArtifactDrawer
+        artifact={drawerArtifact}
+        onClose={() => setDrawerArtifact(null)}
+        onUpdate={handleUpdateArtifact}
+        applyContext={buildApplyContext(drawerArtifact, messagesBySession, patchResults, patchPending, patchError, handleApplyPatch)}
+      />
     </div>
   )
 }

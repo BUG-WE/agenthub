@@ -70,10 +70,11 @@ venv:     backend/.venv/Scripts/python.exe   (Windows)
 | fallback 降级框架 | ❌ 不存在 | **新建·PR4**（`_run_group_flow` 里 try/except + `kind=fallback`） |
 | `AGENTHUB_USE_PM_SCHEDULER` flag | ❌ 不存在 | **新建·PR0** |
 | PM `schema.py` / `validator.py` / `executor.py` / `scheduler.py` | ❌ 不存在 | **新建·PR0–PR3** |
-| PM Orchestrator system_prompt | ❌ 不存在 | **新建·PR4**（见设计 §6） |
+| PM Orchestrator prompt | ❌ 不存在 | **新建·PR4**：`backend/services/pm/prompts/task_graph.py` + `router.py`，由 `dispatcher.py` 注入 |
 
 > 全部新建代码放 `backend/services/pm/`。**没有 `ahir/` 目录**，无需迁移或删除任何旧调度代码。
-> 唯一要"改"的既有文件：`dispatcher.py`（加方法+接入）、`models.py`+`database.py`（kind 字段）、`registry.py`（PM prompt + 抽 legacy 常量）、`schemas.py`（kind 入 payload）、`openai_adapter.py`（PR5 guided）。
+> PM prompt 的唯一规范来源是 `backend/services/pm/prompts/`，由 `dispatcher.py` 在调用 Orchestrator 时注入。`backend/agents/registry.py` 只保留 `LEGACY_ORCHESTRATOR_SYSTEM_PROMPT` 供降级路径使用，不再保存 PM prompt。
+> 唯一要"改"的既有文件：`dispatcher.py`（加方法+接入）、`models.py`+`database.py`（kind/task_id 字段）、`schemas.py`（kind/task_id 入 payload）、`openai_adapter.py`（PR5 guided）。
 
 ---
 
@@ -391,7 +392,7 @@ pytest backend/tests/test_pm_loop.py -v
 ### 6.1 范围
 - `dispatcher.py`：新增 `_run_group_flow_pm`，flag 派发（`USE_PM_SCHEDULER` → PM；否则 legacy）
 - `single` 快路径：发 NOTE 旁白 → 调单 agent；`plan` → `PMScheduler.run`
-- 重写 Orchestrator `system_prompt`（PM prompt + 复盘轮，见设计 §6）
+- PM prompt 从 `backend/services/pm/prompts/` 注入 Orchestrator：`task_graph.py` 负责拆 DAG，`router.py` 负责按群成员 tags 派活；`registry.py` 不保存 PM prompt
 - 解析/校验失败 → 复用现有 fallback 降级 legacy
 
 ### 6.2 功能轨要点

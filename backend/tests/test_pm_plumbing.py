@@ -71,6 +71,22 @@ def test_serialize_includes_kind():
     assert data["kind"] == "note"
 
 
+def test_serialize_includes_task_id():
+    message = ChatMessage(
+        id=1,
+        session_id=1,
+        sender="Qwen",
+        avatar="Q",
+        content="worker result",
+        task_id="t2",
+        is_user=False,
+    )
+
+    data = serialize_message(message)
+
+    assert data["task_id"] == "t2"
+
+
 def test_broadcast_note_persists(tmp_path):
     async def run():
         db_path = tmp_path / "broadcast.db"

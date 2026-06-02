@@ -46,27 +46,32 @@ class _SessionFactory:
 
 
 class _Dispatcher:
-    def __init__(self, *, delay=0.0, fail=None):
+    def __init__(self, *, delay=0.0, delays=None, fail=None):
         self.delay = delay
+        self.delays = dict(delays or {})
         self.fail = set(fail or [])
         self.calls = []
         self.started = {}
+        self.finished = {}
         self.notes = []
 
-    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None):
+    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None, task_id=None):
         self.calls.append(
             {
                 "model_name": model_name,
                 "history": history,
                 "user_content": user_content,
                 "db_session_id": getattr(db_session, "id", None),
+                "task_id": task_id,
             }
         )
         self.started[model_name] = time.perf_counter()
-        if self.delay:
-            await asyncio.sleep(self.delay)
+        delay = self.delays.get(model_name, self.delay)
+        if delay:
+            await asyncio.sleep(delay)
         if model_name in self.fail:
             raise RuntimeError(f"{model_name} boom")
+        self.finished[model_name] = time.perf_counter()
         return _Reply(content=f"{model_name} output")
 
     async def broadcast_note(self, session, db_session, content):
@@ -136,6 +141,18 @@ def test_dependency_order():
     _run(run())
 
 
+def test_worker_message_receives_task_id():
+    async def run():
+        dispatcher = _Dispatcher()
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        await executor.run_once([_task("t1", "Claude")])
+
+        assert dispatcher.calls[0]["task_id"] == "t1"
+
+    _run(run())
+
+
 def test_parallel_layer():
     async def run():
         dispatcher = _Dispatcher(delay=0.05)
@@ -146,6 +163,25 @@ def test_parallel_layer():
 
         assert abs(dispatcher.started["Claude"] - dispatcher.started["BugWe"]) < 0.05
         assert len(set(call["db_session_id"] for call in dispatcher.calls)) == 2
+
+    _run(run())
+
+
+def test_dependent_task_released_without_waiting_for_sibling_layer():
+    async def run():
+        dispatcher = _Dispatcher(delays={"Claude": 0.01, "BugWe": 0.12, "Codex": 0.01})
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        await executor.run_once(
+            [
+                _task("t1", "Claude"),
+                _task("t2", "BugWe"),
+                _task("t3", "Codex", depends_on=["t1"]),
+            ]
+        )
+
+        assert dispatcher.started["Codex"] >= dispatcher.finished["Claude"]
+        assert dispatcher.started["Codex"] < dispatcher.finished["BugWe"]
 
     _run(run())
 

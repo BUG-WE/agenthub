@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bot,
   Check,
@@ -52,6 +52,78 @@ function TypingSkeleton() {
   )
 }
 
+const MESSAGE_ROW_STYLE = {
+  contain: 'layout paint style',
+  contentVisibility: 'auto',
+  containIntrinsicSize: '120px',
+}
+
+const MessageList = memo(function MessageList({
+  messageCount,
+  messageViewModels,
+  highlightedMessageId,
+  planWorkerMessageIds,
+  expandedMessageIds,
+  showSkeleton,
+  messagesScrollRef,
+  bottomRef,
+  onScroll,
+  onOpenArtifact,
+  onOpenPreview,
+  onReply,
+  onTogglePin,
+  onRegenerate,
+  onJumpToMessage,
+}) {
+  return (
+    <div
+      ref={messagesScrollRef}
+      onScroll={onScroll}
+      className="flex-1 overflow-y-auto py-4 space-y-0.5"
+    >
+      {messageCount === 0 ? (
+        <div className="flex items-center justify-center h-full">
+          <p className="text-sm text-slate-400">发送第一条消息开始协作</p>
+        </div>
+      ) : (
+        messageViewModels.map(msg => (
+          <div
+            key={msg.id}
+            className={`transition-colors duration-500 ${highlightedMessageId === msg.id ? 'bg-[#fff7d6]' : ''}`}
+            style={MESSAGE_ROW_STYLE}
+          >
+            <MessageBubble
+              message={msg}
+              defaultCollapsed={planWorkerMessageIds.has(msg.id) && !expandedMessageIds.has(msg.id)}
+              onOpenArtifact={onOpenArtifact}
+              onOpenPreview={onOpenPreview}
+              onReply={onReply}
+              onTogglePin={onTogglePin}
+              onRegenerate={onRegenerate}
+              onJumpToMessage={onJumpToMessage}
+            />
+          </div>
+        ))
+      )}
+      {showSkeleton && <TypingSkeleton />}
+      <div ref={bottomRef} />
+    </div>
+  )
+})
+
+function isNearScrollBottom(element, threshold = 96) {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold
+}
+
+function scrollElementToTop(container, element, offset = 16) {
+  const containerRect = container.getBoundingClientRect()
+  const elementRect = element.getBoundingClientRect()
+  container.scrollTo({
+    top: container.scrollTop + elementRect.top - containerRect.top - offset,
+    behavior: 'smooth',
+  })
+}
+
 function parseTaskPlanMessage(message) {
   if (!message?.content) return null
   try {
@@ -80,6 +152,66 @@ function buildPlanWorkerMessageIds(messages, planMessage) {
   return workerMessageIds
 }
 
+function buildPlanTaskMessageMap(messages, planMessage) {
+  const plan = parseTaskPlanMessage(planMessage)
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+  if (!planMessage || tasks.length === 0) return new Map()
+
+  const planIndex = messages.findIndex(message => message.id === planMessage.id)
+  if (planIndex < 0) return new Map()
+
+  const taskById = new Map(tasks.map(task => [task.id, task]))
+  const mapped = new Map()
+  const fallbackQueues = new Map(tasks.map(task => [task.id, []]))
+
+  for (const message of messages.slice(planIndex + 1)) {
+    if (message.kind === 'task_plan' || message.isUser) break
+    const kind = message.kind || 'message'
+    if (kind !== 'message') continue
+
+    if (message.taskId && taskById.has(message.taskId) && !mapped.has(message.taskId)) {
+      mapped.set(message.taskId, message.id)
+      continue
+    }
+
+    for (const task of tasks) {
+      if ((message.sender || '').trim() === (task.assignee || '').trim()) {
+        fallbackQueues.get(task.id)?.push(message.id)
+      }
+    }
+  }
+
+  for (const task of tasks) {
+    if (mapped.has(task.id)) continue
+    const queue = fallbackQueues.get(task.id) || []
+    const nextId = queue.find(messageId => ![...mapped.values()].includes(messageId))
+    if (nextId) mapped.set(task.id, nextId)
+  }
+
+  return mapped
+}
+
+function buildPlanTaskMessageMetaMap(messages, planMessage) {
+  const plan = parseTaskPlanMessage(planMessage)
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+  if (!tasks.length) return new Map()
+
+  const taskMessageMap = buildPlanTaskMessageMap(messages, planMessage)
+  const taskById = new Map(tasks.map(task => [task.id, task]))
+  const mapped = new Map()
+
+  for (const [taskId, messageId] of taskMessageMap.entries()) {
+    const task = taskById.get(taskId)
+    if (!task) continue
+    mapped.set(messageId, {
+      taskId,
+      taskTitle: task.title,
+    })
+  }
+
+  return mapped
+}
+
 function shouldHideSingleDecisionNote(message, index, messages) {
   if (message.kind !== 'note' || !/^PM 决定：直接由 .+ 处理$/.test(message.content || '')) {
     return false
@@ -90,7 +222,7 @@ function shouldHideSingleDecisionNote(message, index, messages) {
   return plan?.strategy === 'single' && Array.isArray(plan.tasks) && plan.tasks.length === 1
 }
 
-function GroupInfoDrawer({ session, agents, members, onClose, onRename, onUpdateMembers }) {
+const GroupInfoDrawer = memo(function GroupInfoDrawer({ session, agents, members, open, onClose, onRename, onUpdateMembers }) {
   const [editingName, setEditingName] = useState(false)
   const [nameDraft, setNameDraft] = useState(session.title || session.name || '')
   const [showAddPanel, setShowAddPanel] = useState(false)
@@ -163,23 +295,29 @@ function GroupInfoDrawer({ session, agents, members, onClose, onRename, onUpdate
   }
 
   return (
-    <aside className="w-[340px] shrink-0 border-l border-[#dee0e3] bg-white flex flex-col">
-      <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Users size={17} className="text-[#3370ff]" />
-          <h3 className="text-[15px] font-semibold text-slate-800">群信息</h3>
+    <aside
+      aria-hidden={!open}
+      className={`group-info-drawer ${open ? 'group-info-drawer--open' : ''}`}
+    >
+      <div
+        className="group-info-drawer__inner flex h-full w-[340px] flex-col"
+      >
+        <div className="px-5 py-4 border-b border-[#ECE9E4] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
+            <Users size={17} className="text-[#3370ff]" />
+            <h3 className="text-[15px] font-semibold text-slate-800">群信息</h3>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
+            title="关闭"
+          >
+            <X size={16} />
+          </button>
         </div>
-        <button
-          onClick={onClose}
-          className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-          title="关闭"
-        >
-          <X size={16} />
-        </button>
-      </div>
 
-      <div className="flex-1 overflow-y-auto">
-        <section className="px-5 py-5 border-b border-[#eef0f3]">
+        <div className="flex-1 overflow-y-auto">
+          <section className="px-5 py-5 border-b border-[#ECE9E4]">
           <div className="text-[12px] font-medium text-slate-400 mb-2">群名称</div>
           {editingName ? (
             <div className="flex items-center gap-2">
@@ -226,7 +364,7 @@ function GroupInfoDrawer({ session, agents, members, onClose, onRename, onUpdate
           </div>
         </section>
 
-        <section className="px-5 py-5">
+          <section className="px-5 py-5">
           <div className="flex items-center justify-between gap-3 mb-3">
             <div>
               <div className="text-[13px] font-semibold text-slate-700">群成员</div>
@@ -308,11 +446,12 @@ function GroupInfoDrawer({ session, agents, members, onClose, onRename, onUpdate
           )}
 
           {error && <div className="mt-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-[12px] text-red-600">{error}</div>}
-        </section>
+          </section>
+        </div>
       </div>
     </aside>
   )
-}
+})
 
 export default function ChatPanel({
   session,
@@ -340,11 +479,20 @@ export default function ChatPanel({
   const [searchResults, setSearchResults] = useState([])
   const [searching, setSearching] = useState(false)
   const [highlightedMessageId, setHighlightedMessageId] = useState(null)
+  const [expandedMessageIds, setExpandedMessageIds] = useState(() => new Set())
   const inputRef = useRef(null)
+  const messagesScrollRef = useRef(null)
+  const shouldAutoScrollRef = useRef(true)
   const bottomRef = useRef(null)
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (!shouldAutoScrollRef.current) return
+    const container = messagesScrollRef.current
+    if (!container) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+      return
+    }
+    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
   }, [session?.messages])
 
   // Drop the pending attachment tray when the user switches sessions —
@@ -359,6 +507,8 @@ export default function ChatPanel({
     setSearchResults([])
     setSearchPinnedOnly(false)
     setHighlightedMessageId(null)
+    setExpandedMessageIds(new Set())
+    shouldAutoScrollRef.current = true
   }, [session?.id])
 
   const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
@@ -397,12 +547,39 @@ export default function ChatPanel({
     setReplyTarget(null)
   }
 
-  const jumpToMessage = (messageId) => {
+  const jumpToMessage = useCallback((messageId) => {
     if (!messageId) return
-    document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setExpandedMessageIds(prev => {
+      const next = new Set(prev)
+      next.add(messageId)
+      return next
+    })
+    shouldAutoScrollRef.current = false
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const container = messagesScrollRef.current
+        const element = document.getElementById(`message-${messageId}`)
+        if (container && element) {
+          scrollElementToTop(container, element)
+        } else {
+          element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+      })
+    })
     setHighlightedMessageId(messageId)
     window.setTimeout(() => setHighlightedMessageId(current => current === messageId ? null : current), 1600)
-  }
+  }, [])
+
+  const handleMessagesScroll = useCallback(() => {
+    const container = messagesScrollRef.current
+    if (!container) return
+    shouldAutoScrollRef.current = isNearScrollBottom(container)
+  }, [])
+
+  const handleReplyMessage = useCallback((message) => {
+    setReplyTarget(message)
+    inputRef.current?.focus()
+  }, [])
 
   const runSearch = async (nextQuery = searchQuery, nextPinnedOnly = searchPinnedOnly) => {
     if (!session?.id || !onSearchMessages) return
@@ -441,6 +618,46 @@ export default function ChatPanel({
     if (uploaded.length) setAttachments(prev => [...prev, ...uploaded])
   }
 
+  // Hooks must run unconditionally on every render, so compute plan-derived
+  // memos here (null-safe) BEFORE the early return for the no-session state.
+  const sessionMessages = session?.messages || []
+  const latestTaskPlanMessage =
+    [...sessionMessages].reverse().find(message => message.kind === 'task_plan') || null
+  const planWorkerMessageIds = useMemo(
+    () => buildPlanWorkerMessageIds(sessionMessages, latestTaskPlanMessage),
+    [sessionMessages, latestTaskPlanMessage],
+  )
+  const planTaskMessageMap = useMemo(
+    () => buildPlanTaskMessageMap(sessionMessages, latestTaskPlanMessage),
+    [sessionMessages, latestTaskPlanMessage],
+  )
+  const planTaskMessageMetaMap = useMemo(
+    () => buildPlanTaskMessageMetaMap(sessionMessages, latestTaskPlanMessage),
+    [sessionMessages, latestTaskPlanMessage],
+  )
+  const visibleMessages = useMemo(() => sessionMessages.filter((message, index, messages) => {
+    if (message.kind === 'fallback') return false
+    if (message.kind === 'task_plan') return false
+    if (shouldHideSingleDecisionNote(message, index, messages)) return false
+    return true
+  }), [sessionMessages])
+  const messageViewModels = useMemo(() => (
+    visibleMessages.map(message => ({
+      ...message,
+      ...(planTaskMessageMetaMap.get(message.id) || {}),
+    }))
+  ), [visibleMessages, planTaskMessageMetaMap])
+  const parentAgent = useMemo(
+    () => (session ? agents.find(a => a.id === session.parent_agent_id) : null),
+    [agents, session?.parent_agent_id],
+  )
+  const isGroup = session?.parent_agent_id === 'orchestrator_group'
+  const groupMembers = useMemo(() => (
+    isGroup
+      ? (session?.group_agents || []).map(id => agents.find(a => a.id === id)).filter(Boolean)
+      : []
+  ), [isGroup, session?.group_agents, agents])
+
   if (!session) {
     return (
       <div className="flex-1 flex items-center justify-center bg-[#fafbfc]">
@@ -454,11 +671,6 @@ export default function ChatPanel({
     )
   }
 
-  const parentAgent = agents.find(a => a.id === session.parent_agent_id)
-  const isGroup = session.parent_agent_id === 'orchestrator_group'
-  const groupMembers = isGroup
-    ? (session.group_agents || []).map(id => agents.find(a => a.id === id)).filter(Boolean)
-    : []
   const mentionAllOption = {
     id: '__all__',
     name: 'all',
@@ -502,21 +714,13 @@ export default function ChatPanel({
   }
   const lastMsg = session.messages[session.messages.length - 1]
   const fallbackMessages = session.messages.filter(message => message.kind === 'fallback')
-  const latestTaskPlanMessage = [...session.messages].reverse().find(message => message.kind === 'task_plan') || null
-  const planWorkerMessageIds = buildPlanWorkerMessageIds(session.messages, latestTaskPlanMessage)
-  const visibleMessages = session.messages.filter((message, index, messages) => {
-    if (message.kind === 'fallback') return false
-    if (message.kind === 'task_plan') return false
-    if (shouldHideSingleDecisionNote(message, index, messages)) return false
-    return true
-  })
   const isProcessing = session.task_status === 'processing'
   const assistantIsStillEmpty = lastMsg && !lastMsg.isUser && !lastMsg.content && !lastMsg.reasoning && !lastMsg.taskStatus && !lastMsg.artifact && !lastMsg.deployment
   const showSkeleton = isProcessing && (!lastMsg || lastMsg.isUser || assistantIsStillEmpty)
 
   return (
     <div className="flex-1 flex min-w-0 bg-[#fafbfc]">
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="relative flex-1 flex flex-col min-w-0">
         {/* ── Header ─────────────────────────────────────────────────────────── */}
         <div className="px-5 py-3.5 bg-white border-b border-[#dee0e3] shrink-0">
           <div className="flex items-center justify-between gap-3">
@@ -561,7 +765,7 @@ export default function ChatPanel({
                   <Search size={16} />
                 </button>
                 <button
-                onClick={() => setShowGroupInfo(prev => !prev)}
+                  onClick={() => setShowGroupInfo(prev => !prev)}
                 className={`p-2 rounded-lg border transition-all shrink-0 ${
                   showGroupInfo
                     ? 'border-[#3370ff] bg-[#e4edff] text-[#3370ff]'
@@ -663,36 +867,23 @@ export default function ChatPanel({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto py-4 space-y-0.5">
-          {session.messages.length === 0 ? (
-            <div className="flex items-center justify-center h-full">
-              <p className="text-sm text-slate-400">发送第一条消息开始协作</p>
-            </div>
-          ) : (
-            visibleMessages.map(msg => (
-              <div
-                key={msg.id}
-                className={`transition-colors duration-500 ${highlightedMessageId === msg.id ? 'bg-[#fff7d6]' : ''}`}
-              >
-                <MessageBubble
-                  message={msg}
-                  defaultCollapsed={planWorkerMessageIds.has(msg.id)}
-                  onOpenArtifact={onOpenArtifact}
-                  onOpenPreview={onOpenPreview}
-                  onReply={(message) => {
-                    setReplyTarget(message)
-                    inputRef.current?.focus()
-                  }}
-                  onTogglePin={onTogglePinMessage}
-                  onRegenerate={onRegenerateMessage}
-                  onJumpToMessage={jumpToMessage}
-                />
-              </div>
-            ))
-          )}
-          {showSkeleton && <TypingSkeleton />}
-          <div ref={bottomRef} />
-        </div>
+        <MessageList
+          messageCount={session.messages.length}
+          messageViewModels={messageViewModels}
+          highlightedMessageId={highlightedMessageId}
+          planWorkerMessageIds={planWorkerMessageIds}
+          expandedMessageIds={expandedMessageIds}
+          showSkeleton={showSkeleton}
+          messagesScrollRef={messagesScrollRef}
+          bottomRef={bottomRef}
+          onScroll={handleMessagesScroll}
+          onOpenArtifact={onOpenArtifact}
+          onOpenPreview={onOpenPreview}
+          onReply={handleReplyMessage}
+          onTogglePin={onTogglePinMessage}
+          onRegenerate={onRegenerateMessage}
+          onJumpToMessage={jumpToMessage}
+        />
 
         {/* ── Input bar ──────────────────────────────────────────────────────── */}
         <div className="px-4 py-3 bg-white border-t border-[#dee0e3] shrink-0">
@@ -795,18 +986,26 @@ export default function ChatPanel({
             </div>
           </div>
         </div>
+
+        {isGroup && (
+          <SchedulerSidebar
+            planMessage={latestTaskPlanMessage}
+            taskMessageMap={planTaskMessageMap}
+            onJumpToTask={taskId => jumpToMessage(planTaskMessageMap.get(taskId))}
+          />
+        )}
       </div>
-      {isGroup && showGroupInfo && (
+      {isGroup && (
         <GroupInfoDrawer
           session={session}
           agents={agents}
           members={groupMembers}
+          open={showGroupInfo}
           onClose={() => setShowGroupInfo(false)}
           onRename={renameCurrentSession}
           onUpdateMembers={updateGroupMembers}
         />
       )}
-      {isGroup && !showGroupInfo && <SchedulerSidebar planMessage={latestTaskPlanMessage} />}
     </div>
   )
 }

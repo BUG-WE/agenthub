@@ -98,33 +98,46 @@ function PreviewPane({ artifact, code, applyContext }) {
 
 export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyContext }) {
   const [tab, setTab] = useState('preview')
+  const [shown, setShown] = useState(artifact)
   const [code, setCode] = useState(artifactBody(artifact))
   const codeRef = useRef(null)
+  const open = Boolean(artifact)
 
+  // Keep the last artifact mounted during the slide-out animation so its
+  // content does not flash empty while the panel closes.
   useEffect(() => {
-    setCode(artifactBody(artifact))
-    setTab('preview')
+    if (artifact) setShown(artifact)
   }, [artifact])
 
+  useEffect(() => {
+    setCode(artifactBody(shown))
+    setTab('preview')
+  }, [shown])
+
   const handleSave = () => {
-    const next = artifact?.type === 'file'
-      ? { ...artifact, content: code, code }
-      : { ...artifact, code }
+    const next = shown?.type === 'file'
+      ? { ...shown, content: code, code }
+      : { ...shown, code }
     if (onUpdate) onUpdate(next)
   }
 
   return (
-    <div className="flex h-full min-h-0 w-[560px] shrink-0 flex-col border-l border-[#dee0e3] bg-white shadow-2xl animate-slide-in">
+    <div
+      className={`flex h-screen min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#dee0e3] bg-white shadow-2xl transition-[width,opacity] duration-200 ease-out ${
+        open ? 'w-[560px] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
+      }`}
+    >
+      <div className="flex h-full w-[560px] min-h-0 flex-col">
       <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <FileCode2 size={16} className="text-slate-500 shrink-0" />
             <h3 className="text-[14px] font-semibold text-slate-800 truncate">
-              {artifact?.title || '产物预览'}
+              {shown?.title || '产物预览'}
             </h3>
           </div>
-          {artifact?.filename && (
-            <p className="text-[11px] text-slate-400 mt-0.5 font-mono truncate">{artifact.filename}</p>
+          {shown?.filename && (
+            <p className="text-[11px] text-slate-400 mt-0.5 font-mono truncate">{shown.filename}</p>
           )}
         </div>
         <button
@@ -164,8 +177,8 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'preview' ? (
-          artifact?.type === 'html' ? (
-            <PreviewPane artifact={artifact} code={code} applyContext={applyContext} />
+          shown?.type === 'html' ? (
+            <PreviewPane artifact={shown} code={code} applyContext={applyContext} />
           ) : (
             <div className="flex h-full min-h-0 flex-col bg-slate-50 p-4">
               <div className="flex items-center gap-1.5 px-4 py-2.5 bg-white rounded-t-xl border border-[#dee0e3] border-b-0">
@@ -173,11 +186,11 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
                 <span className="ml-3 text-[10px] text-slate-400 font-mono">
-                  {artifact?.filename || 'agenthub-artifact'}
+                  {shown?.filename || 'agenthub-artifact'}
                 </span>
               </div>
               <div className="min-h-0 flex-1 overflow-hidden rounded-b-xl border border-t-0 border-[#dee0e3] bg-white">
-                <PreviewPane artifact={artifact} code={code} applyContext={applyContext} />
+                <PreviewPane artifact={shown} code={code} applyContext={applyContext} />
               </div>
             </div>
           )
@@ -185,10 +198,10 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
           <div className="flex h-full min-h-0 flex-col bg-slate-900">
             <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase shrink-0">
-                {artifactLabel(artifact?.type)}
+                {artifactLabel(shown?.type)}
               </span>
               <span className="text-[12px] text-slate-400 font-mono truncate flex-1 min-w-0">
-                {artifact?.filename || artifact?.title || 'artifact.txt'}
+                {shown?.filename || shown?.title || 'artifact.txt'}
               </span>
               <CopyButton
                 text={code}
@@ -219,6 +232,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   )

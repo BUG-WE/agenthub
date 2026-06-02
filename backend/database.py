@@ -51,6 +51,8 @@ async def init_db() -> None:
             message_columns = {row[1] for row in existing_messages}
             if message_columns and "kind" not in message_columns:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN kind VARCHAR(32) NOT NULL DEFAULT 'message'"))
+            if message_columns and "task_id" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN task_id VARCHAR(64)"))
             if message_columns and "attachments" not in message_columns:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN attachments JSON"))
             if message_columns and "reasoning" not in message_columns:

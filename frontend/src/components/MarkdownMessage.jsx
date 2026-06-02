@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import CopyButton from './CopyButton'
 
 function safeHref(value) {
@@ -192,7 +193,7 @@ function parseTextBlocks(text) {
 }
 
 export default function MarkdownMessage({ content, isUser = false }) {
-  const blocks = parseBlocks(content)
+  const blocks = useMemo(() => parseBlocks(content), [content])
   const textColor = 'text-[#1f1f1f]'
 
   return (

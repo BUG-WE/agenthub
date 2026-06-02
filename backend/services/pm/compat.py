@@ -8,7 +8,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
-from .schema import TaskPlan, Verdict
+from .schema import TaskGraph, TaskPlan, Verdict
 
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -40,6 +40,10 @@ def _parse_model(raw: str, model: type[TModel]) -> TModel:
 
 def parse_plan_json(raw: str) -> TaskPlan:
     return _parse_model(raw, TaskPlan)
+
+
+def parse_task_graph_json(raw: str) -> TaskGraph:
+    return _parse_model(raw, TaskGraph)
 
 
 def parse_verdict_json(raw: str) -> Verdict:
