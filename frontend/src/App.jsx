@@ -162,6 +162,7 @@ function normalizeMessage(message) {
     taskId: message.task_id || null,
     isUser: message.is_user,
     taskStatus: message.task_status || null,
+    streaming: Boolean(message.streaming),
     artifact: attachMessageIdToArtifact(message.artifact, message.id),
     deployment: attachMessageIdToDeployment(message.deployment, message.id),
     attachments: message.attachments || [],
@@ -401,7 +402,7 @@ export default function App() {
     })
 
     if (!data.is_user) {
-      const stillStreaming = Boolean(data.task_status) || (!data.content && !data.artifact && !data.deployment)
+      const stillStreaming = Boolean(data.streaming) || Boolean(data.task_status) || (!data.content && !data.artifact && !data.deployment)
       updateSessionStatus(sessionId, stillStreaming ? 'processing' : 'success')
     }
 

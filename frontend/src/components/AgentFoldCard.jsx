@@ -2,7 +2,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, XCircle } fro
 
 const STATUS_CONFIG = {
   running: {
-    label: '正在输入...',
+    label: '正在执行',
     Icon: Loader2,
     iconClass: 'text-[#C96442] animate-spin',
     labelClass: 'text-[#C96442]',
@@ -68,9 +68,9 @@ export default function AgentFoldCard({
         ) : (
           <Icon size={15} className={`shrink-0 ${config.iconClass}`} />
         )}
-        <span className={`shrink-0 font-medium ${config.labelClass}`}>{streaming ? '正在输入...' : config.label}</span>
+        <span className={`shrink-0 font-medium ${config.labelClass}`}>{config.label}</span>
         <span className="min-w-0 flex-1 truncate text-[#9A938B]">
-          {streaming ? '' : preview || '暂无预览'}
+          {preview || (streaming ? '等待输出...' : '暂无预览')}
         </span>
         <ChevronRight size={15} className="shrink-0 text-[#9A938B]" />
       </button>
@@ -86,7 +86,7 @@ export default function AgentFoldCard({
           className="flex w-full items-center gap-2 border-b border-[#ECE9E4] px-3 py-2 text-left text-[12px] text-[#9A938B] transition-colors hover:bg-[#F6F4F1]"
         >
           <ChevronDown size={14} className="shrink-0" />
-          <span className={`font-medium ${config.labelClass}`}>{streaming ? '正在输入...' : config.label}</span>
+          <span className={`font-medium ${config.labelClass}`}>{config.label}</span>
           <span className="min-w-0 flex-1 truncate">{preview}</span>
         </button>
       )}
@@ -94,7 +94,7 @@ export default function AgentFoldCard({
         {hasBody ? children : (
           <div className="flex items-center gap-2 text-[13px] text-[#6B6660]">
             <TypingDots />
-            <span>正在输入...</span>
+            <span>正在执行...</span>
           </div>
         )}
       </div>

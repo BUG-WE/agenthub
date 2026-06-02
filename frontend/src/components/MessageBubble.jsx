@@ -329,12 +329,12 @@ const AGENT_AVATAR_BG = {
   user: '#E6E9F0',
 }
 
-function inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming }) {
+function inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming, messageStreaming }) {
   const steps = taskStatusSteps(taskStatus)
   if (steps.some(step => step.status === 'processing')) return 'running'
   if (steps.some(step => step.status === 'failed')) return 'failed'
   if (steps.some(step => step.status === 'blocked')) return 'blocked'
-  if (reasoningStreaming || (!content && !artifact && !deployment)) return 'running'
+  if (messageStreaming || reasoningStreaming || (!content && !artifact && !deployment)) return 'running'
   return 'ok'
 }
 
@@ -362,7 +362,7 @@ function MessageBubble({
   onRegenerate,
   onJumpToMessage,
 }) {
-  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned } = message
+  const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned, streaming: messageStreaming } = message
   const artifacts = artifactItems(artifact)
   const kind = message.kind || 'message'
   const isSystemKind = kind === 'task_plan' || kind === 'note'
@@ -389,9 +389,9 @@ function MessageBubble({
     const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()
     const showCollapsedBody = defaultCollapsed && collapsed
     const visualKey = agentVisualKey(sender)
-    const status = inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming })
+    const status = inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming, messageStreaming })
     const role = agentTaskRole(message)
-    const streaming = status === 'running' && !content
+    const streaming = status === 'running'
     const canToggle = Boolean(defaultCollapsed)
     const foldBody = (
       <>

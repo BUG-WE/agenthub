@@ -45,7 +45,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_stream_agent_reply_commits_each_broadcast(monkeypatch):
+def test_stream_agent_reply_broadcasts_chunks_without_per_chunk_commits(monkeypatch):
     async def run():
         async def fake_stream(_messages, _agent):
             yield "hello"
@@ -65,7 +65,36 @@ def test_stream_agent_reply_commits_each_broadcast(monkeypatch):
             agent_override={"name": "Codex", "avatar": "C"},
         )
 
-        assert db_session.commits == 4
+        assert db_session.commits == 2
         assert [payload["content"] for payload in manager.payloads] == ["", "hello", "hello world", "hello world"]
+        assert [payload["streaming"] for payload in manager.payloads] == [True, True, True, False]
+
+    _run(run())
+
+
+def test_stream_agent_reply_checkpoints_long_stream(monkeypatch):
+    async def run():
+        async def fake_stream(_messages, _agent):
+            yield "hello"
+            yield " world"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        monkeypatch.setattr(dispatcher_module, "_STREAM_DB_CHECKPOINT_CHARS", 6)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="Codex",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "Codex", "avatar": "C"},
+        )
+
+        assert db_session.commits == 3
+        assert [payload["content"] for payload in manager.payloads] == ["", "hello", "hello world", "hello world"]
+        assert [payload["streaming"] for payload in manager.payloads] == [True, True, True, False]
 
     _run(run())

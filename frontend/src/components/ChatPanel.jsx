@@ -994,18 +994,18 @@ export default function ChatPanel({
             onJumpToTask={taskId => jumpToMessage(planTaskMessageMap.get(taskId))}
           />
         )}
+        {isGroup && (
+          <GroupInfoDrawer
+            session={session}
+            agents={agents}
+            members={groupMembers}
+            open={showGroupInfo}
+            onClose={() => setShowGroupInfo(false)}
+            onRename={renameCurrentSession}
+            onUpdateMembers={updateGroupMembers}
+          />
+        )}
       </div>
-      {isGroup && (
-        <GroupInfoDrawer
-          session={session}
-          agents={agents}
-          members={groupMembers}
-          open={showGroupInfo}
-          onClose={() => setShowGroupInfo(false)}
-          onRename={renameCurrentSession}
-          onUpdateMembers={updateGroupMembers}
-        />
-      )}
     </div>
   )
 }

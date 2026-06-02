@@ -61,6 +61,8 @@ _PM_CONTEXT_TOTAL_CHAR_LIMIT = 2400
 _LEGACY_FALLBACK_MESSAGE_LIMIT = 4
 _LEGACY_FALLBACK_CHAR_LIMIT = 800
 _LEGACY_FALLBACK_TOTAL_CHAR_LIMIT = 3200
+_STREAM_DB_CHECKPOINT_SECONDS = 0.4
+_STREAM_DB_CHECKPOINT_CHARS = 512
 _SIMPLE_GREETING_RE = re.compile(
     r"^\s*(\u4f60\u597d|\u60a8\u597d|\u55e8|\u54c8\u55bd|\u54c8\u5570|\u65e9\u4e0a\u597d|\u4e0b\u5348\u597d|\u665a\u4e0a\u597d|\u5728\u5417|hi|hello|hey|yo)[\s,\u3002\uff0c.!?\uff01\uff1f~\uff5e]*$",
     re.IGNORECASE,
@@ -689,6 +691,7 @@ class AgentDispatcher:
             reasoning=None,
         )
         db_session.add(message)
+        message.streaming = True
         await self._commit_and_broadcast_message(db_session, session.id, message)
 
         # Accumulate raw text (including any <think>…</think> tags) and split
@@ -707,6 +710,8 @@ class AgentDispatcher:
             if agent_meta is not None
             else call_llm_stream(prompt_messages, model_name)
         )
+        last_checkpoint_at = asyncio.get_running_loop().time()
+        last_checkpoint_chars = 0
         async for chunk in stream:
             raw_buffer += chunk
 
@@ -726,7 +731,17 @@ class AgentDispatcher:
                 message.reasoning = reasoning or None
 
             state.content = raw_buffer  # full raw kept for final parse
-            await self._commit_and_broadcast_message(db_session, session.id, message)
+            await self._broadcast_message(db_session, session.id, message)
+
+            now = asyncio.get_running_loop().time()
+            streamed_chars = len(message.content or "") + len(message.reasoning or "")
+            if (
+                now - last_checkpoint_at >= _STREAM_DB_CHECKPOINT_SECONDS
+                or streamed_chars - last_checkpoint_chars >= _STREAM_DB_CHECKPOINT_CHARS
+            ):
+                await self._checkpoint_message(db_session, message)
+                last_checkpoint_at = now
+                last_checkpoint_chars = streamed_chars
 
         parsed = parse_agent_output(raw_buffer)
         message.content = parsed.content
@@ -734,6 +749,7 @@ class AgentDispatcher:
         message.artifact = parsed.artifact
         message.deployment = parsed.deployment
         message.reasoning = parsed.reasoning or None
+        message.streaming = False
 
         await self._touch_session(session, message.content)
         await self._commit_and_broadcast_message(db_session, session.id, message)
@@ -776,6 +792,19 @@ class AgentDispatcher:
         if self._manager is None:
             return
         await self._manager.broadcast_session(session_id, payload)
+
+    async def _checkpoint_message(self, db_session: AsyncSession, message: ChatMessage) -> None:
+        await db_session.flush()
+        if hasattr(db_session, "commit"):
+            await db_session.commit()
+
+    async def _broadcast_message(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        message: ChatMessage,
+    ) -> None:
+        await self._broadcast(db_session, session_id, serialize_message(message))
 
     async def _commit_and_broadcast_message(
         self,

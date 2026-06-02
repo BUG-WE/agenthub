@@ -234,6 +234,7 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "task_id": getattr(message, "task_id", None),
         "is_user": bool(message.is_user),
         "task_status": message.task_status,
+        "streaming": bool(getattr(message, "streaming", False)),
         "artifact": artifact,
         "deployment": deployment,
         "attachments": attachments,
