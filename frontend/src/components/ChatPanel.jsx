@@ -1,8 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bot,
+  CalendarDays,
   Check,
+  ChevronRight,
+  Code2,
   Edit3,
+  FileText,
+  Globe2,
   Info,
   Loader2,
   Pin,
@@ -94,6 +99,7 @@ const MessageList = memo(function MessageList({
           >
             <MessageBubble
               message={msg}
+              foldable={planWorkerMessageIds.has(msg.id)}
               defaultCollapsed={planWorkerMessageIds.has(msg.id) && !expandedMessageIds.has(msg.id)}
               onOpenArtifact={onOpenArtifact}
               onOpenPreview={onOpenPreview}
@@ -222,7 +228,237 @@ function shouldHideSingleDecisionNote(message, index, messages) {
   return plan?.strategy === 'single' && Array.isArray(plan.tasks) && plan.tasks.length === 1
 }
 
-const GroupInfoDrawer = memo(function GroupInfoDrawer({ session, agents, members, open, onClose, onRename, onUpdateMembers }) {
+function artifactItems(artifact) {
+  if (!artifact) return []
+  if (artifact.type === 'collection' && Array.isArray(artifact.items)) return artifact.items
+  return [artifact]
+}
+
+function artifactBody(artifact) {
+  return artifact?.code || artifact?.content || ''
+}
+
+function artifactTypeMeta(type) {
+  if (type === 'html') return { Icon: Globe2, label: '网页', className: 'text-emerald-600 bg-emerald-50 border-emerald-100' }
+  if (type === 'diff') return { Icon: Code2, label: 'Diff', className: 'text-amber-600 bg-amber-50 border-amber-100' }
+  if (type === 'file') return { Icon: FileText, label: '文件', className: 'text-slate-600 bg-slate-50 border-slate-100' }
+  return { Icon: Code2, label: '代码', className: 'text-[#3370ff] bg-[#e4edff] border-blue-100' }
+}
+
+function formatArtifactDateLabel(value) {
+  if (!value) return '未标日期'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '未标日期'
+  return date.toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  })
+}
+
+function collectSessionArtifacts(messages) {
+  const collected = []
+  for (const message of messages || []) {
+    artifactItems(message.artifact).forEach((artifact, index) => {
+      if (!artifact) return
+      const createdAt = message.createdAt || message.created_at || null
+      collected.push({
+        ...artifact,
+        messageId: artifact.messageId || message.id,
+        _key: `${message.id || 'message'}-${artifact.id || artifact.filename || artifact.title || index}`,
+        _sender: message.sender || 'Agent',
+        _createdAt: createdAt,
+        _dateLabel: formatArtifactDateLabel(createdAt),
+      })
+    })
+  }
+  return collected.sort((a, b) => {
+    const aTime = a._createdAt ? new Date(a._createdAt).getTime() : 0
+    const bTime = b._createdAt ? new Date(b._createdAt).getTime() : 0
+    if (aTime !== bTime) return bTime - aTime
+    return Number(b.messageId || 0) - Number(a.messageId || 0)
+  })
+}
+
+function groupArtifactsByDate(artifacts) {
+  const groups = []
+  const groupByLabel = new Map()
+  for (const artifact of artifacts) {
+    const label = artifact._dateLabel || '未标日期'
+    if (!groupByLabel.has(label)) {
+      const group = { label, items: [] }
+      groupByLabel.set(label, group)
+      groups.push(group)
+    }
+    groupByLabel.get(label).items.push(artifact)
+  }
+  return groups
+}
+
+function ArtifactLibraryCard({ artifact, onOpen }) {
+  // Intentionally minimal: icon + name + type chip only.
+  // The full-screen ArtifactDrawer handles preview/edit — there's no value
+  // duplicating a body snippet here, and the longer cards made the list feel
+  // crowded once we added a date header per group.
+  const { Icon, label, className } = artifactTypeMeta(artifact.type)
+  const title = artifact.title || artifact.filename || '未命名产物'
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen?.(artifact)}
+      className="group flex w-full items-center gap-2.5 rounded-lg border border-[#ECE9E4] bg-white px-3 py-2 text-left shadow-sm transition-colors hover:border-[#3370ff] hover:bg-[#FBFCFF]"
+    >
+      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${className}`}>
+        <Icon size={15} />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-700">{title}</span>
+      <span className="shrink-0 rounded-md bg-[#F6F4F1] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#9A938B]">
+        {label}
+      </span>
+    </button>
+  )
+}
+
+function EmptyArtifactState() {
+  return (
+    <div className="rounded-lg border border-dashed border-[#DEE0E3] bg-[#FAFAF9] px-3 py-5 text-center text-[12px] text-slate-400">
+      暂无产物
+    </div>
+  )
+}
+
+function ArtifactSummarySection({ artifacts, onOpenArtifact, onOpenAll }) {
+  const previewArtifacts = artifacts.slice(0, 4)
+  const groups = groupArtifactsByDate(previewArtifacts)
+
+  return (
+    <section className="border-b border-[#ECE9E4] px-5 py-5">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-[13px] font-semibold text-slate-700">产物</div>
+          <div className="text-[11px] text-slate-400">{artifacts.length} 个已生成</div>
+        </div>
+        {artifacts.length > 0 && (
+          <button
+            type="button"
+            onClick={onOpenAll}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#dee0e3] bg-white px-2.5 py-1.5 text-[12px] font-medium text-slate-600 hover:border-[#3370ff] hover:text-[#3370ff]"
+          >
+            查看全部
+            <ChevronRight size={13} />
+          </button>
+        )}
+      </div>
+      {artifacts.length === 0 ? (
+        <EmptyArtifactState />
+      ) : (
+        <div className="space-y-3">
+          {groups.map(group => (
+            <div key={group.label}>
+              <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium text-slate-400">
+                <CalendarDays size={11} />
+                {group.label}
+              </div>
+              <div className="space-y-1.5">
+                {group.items.map(artifact => (
+                  <ArtifactLibraryCard
+                    key={artifact._key}
+                    artifact={artifact}
+                    onOpen={onOpenArtifact}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * Full artifact library, rendered as a right-side flex panel beside the
+ * chat column. Shares motion with GroupInfoDrawer and ArtifactDrawer so
+ * switching between them feels like the same right-side slot swapping
+ * content. Same 420px width as the group info drawer — the library is
+ * also a list of metadata rows; only the preview drawer needs more room.
+ */
+const ArtifactLibraryPanel = memo(function ArtifactLibraryPanel({
+  artifacts,
+  open,
+  onClose,
+  onOpenArtifact,
+}) {
+  const groups = groupArtifactsByDate(artifacts)
+
+  return (
+    <div
+      className={`flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#dee0e3] bg-white shadow-2xl transition-[width,opacity] duration-200 ease-out ${
+        open ? 'w-[420px] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
+      }`}
+    >
+      <div className="flex h-full w-[420px] min-h-0 flex-col">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#dee0e3] px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <FileText size={16} className="text-slate-500 shrink-0" />
+              <h3 className="truncate text-[14px] font-semibold text-slate-800">产物</h3>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">{artifacts.length} 个文件式产物</p>
+          </div>
+          <button
+            onClick={onClose}
+            className="shrink-0 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
+            title="关闭"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {artifacts.length === 0 ? (
+            <EmptyArtifactState />
+          ) : (
+            <div className="space-y-5">
+              {groups.map(group => (
+                <section key={group.label}>
+                  <div className="sticky top-0 z-10 mb-2 flex items-center gap-1.5 bg-white/95 py-1 text-[11px] font-semibold text-slate-500 backdrop-blur">
+                    <CalendarDays size={12} className="text-slate-400" />
+                    <span>{group.label}</span>
+                    <span className="text-[10px] font-medium text-slate-300">({group.items.length})</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    {group.items.map(artifact => (
+                      <ArtifactLibraryCard
+                        key={artifact._key}
+                        artifact={artifact}
+                        onOpen={onOpenArtifact}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})
+
+const GroupInfoDrawer = memo(function GroupInfoDrawer({
+  session,
+  agents,
+  members,
+  artifacts,
+  open,
+  onClose,
+  onRename,
+  onUpdateMembers,
+  onOpenArtifact,
+  onOpenLibrary,
+}) {
   const [editingName, setEditingName] = useState(false)
   const [nameDraft, setNameDraft] = useState(session.title || session.name || '')
   const [showAddPanel, setShowAddPanel] = useState(false)
@@ -294,15 +530,29 @@ const GroupInfoDrawer = memo(function GroupInfoDrawer({ session, agents, members
     }
   }
 
+  const openArtifact = (artifact) => {
+    onOpenArtifact?.(artifact)
+    onClose?.()
+  }
+
+  const openLibrary = () => {
+    onOpenLibrary?.()
+    onClose?.()
+  }
+
+  // Mirrors ArtifactLibraryPanel — narrower than ArtifactDrawer because
+  // these "metadata-style" surfaces (group info, library list) are mostly
+  // text rows and don't need preview-class width. Same motion as the
+  // preview drawer so the right-slot still feels unified.
   return (
     <aside
       aria-hidden={!open}
-      className={`group-info-drawer ${open ? 'group-info-drawer--open' : ''}`}
+      className={`flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#dee0e3] bg-white shadow-2xl transition-[width,opacity] duration-200 ease-out ${
+        open ? 'w-[420px] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
+      }`}
     >
-      <div
-        className="group-info-drawer__inner flex h-full w-[340px] flex-col"
-      >
-        <div className="px-5 py-4 border-b border-[#ECE9E4] flex items-center justify-between shrink-0">
+      <div className="flex h-full w-[420px] min-h-0 flex-col">
+        <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <Users size={17} className="text-[#3370ff]" />
             <h3 className="text-[15px] font-semibold text-slate-800">群信息</h3>
@@ -363,6 +613,12 @@ const GroupInfoDrawer = memo(function GroupInfoDrawer({ session, agents, members
             </div>
           </div>
         </section>
+
+          <ArtifactSummarySection
+            artifacts={artifacts}
+            onOpenArtifact={openArtifact}
+            onOpenAll={openLibrary}
+          />
 
           <section className="px-5 py-5">
           <div className="flex items-center justify-between gap-3 mb-3">
@@ -470,6 +726,7 @@ export default function ChatPanel({
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState([])
   const [showGroupInfo, setShowGroupInfo] = useState(false)
+  const [showArtifactLibrary, setShowArtifactLibrary] = useState(false)
   const [mentionQuery, setMentionQuery] = useState(null)
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0)
   const [replyTarget, setReplyTarget] = useState(null)
@@ -500,6 +757,7 @@ export default function ChatPanel({
   useEffect(() => {
     setAttachments([])
     setShowGroupInfo(false)
+    setShowArtifactLibrary(false)
     setMentionQuery(null)
     setMentionActiveIndex(0)
     setReplyTarget(null)
@@ -657,6 +915,10 @@ export default function ChatPanel({
       ? (session?.group_agents || []).map(id => agents.find(a => a.id === id)).filter(Boolean)
       : []
   ), [isGroup, session?.group_agents, agents])
+  const sessionArtifacts = useMemo(
+    () => collectSessionArtifacts(sessionMessages),
+    [sessionMessages],
+  )
 
   if (!session) {
     return (
@@ -765,7 +1027,14 @@ export default function ChatPanel({
                   <Search size={16} />
                 </button>
                 <button
-                  onClick={() => setShowGroupInfo(prev => !prev)}
+                  onClick={() => {
+                    // Only one right-slot panel can be open at a time.
+                    setShowGroupInfo(prev => {
+                      const next = !prev
+                      if (next) setShowArtifactLibrary(false)
+                      return next
+                    })
+                  }}
                 className={`p-2 rounded-lg border transition-all shrink-0 ${
                   showGroupInfo
                     ? 'border-[#3370ff] bg-[#e4edff] text-[#3370ff]'
@@ -994,18 +1263,42 @@ export default function ChatPanel({
             onJumpToTask={taskId => jumpToMessage(planTaskMessageMap.get(taskId))}
           />
         )}
-        {isGroup && (
-          <GroupInfoDrawer
-            session={session}
-            agents={agents}
-            members={groupMembers}
-            open={showGroupInfo}
-            onClose={() => setShowGroupInfo(false)}
-            onRename={renameCurrentSession}
-            onUpdateMembers={updateGroupMembers}
-          />
-        )}
       </div>
+      {/*
+       * GroupInfoDrawer + ArtifactLibraryPanel sit beside the chat column as
+       * horizontal flex siblings so they share the same "right-slot" feel as
+       * App's ArtifactDrawer — opening one pushes the chat narrower rather
+       * than overlaying it. Only one is ever open at a time (the summary
+       * "查看全部" handler swaps drawer → library).
+       */}
+      {isGroup && (
+        <GroupInfoDrawer
+          session={session}
+          agents={agents}
+          members={groupMembers}
+          artifacts={sessionArtifacts}
+          open={showGroupInfo}
+          onClose={() => setShowGroupInfo(false)}
+          onRename={renameCurrentSession}
+          onUpdateMembers={updateGroupMembers}
+          onOpenArtifact={onOpenArtifact}
+          onOpenLibrary={() => setShowArtifactLibrary(true)}
+        />
+      )}
+      {isGroup && (
+        <ArtifactLibraryPanel
+          artifacts={sessionArtifacts}
+          open={showArtifactLibrary}
+          onClose={() => setShowArtifactLibrary(false)}
+          onOpenArtifact={(artifact) => {
+            // Pass through to App's drawer and close the library so the
+            // preview takes over the right slot — mirrors the chat → preview
+            // path users already know.
+            setShowArtifactLibrary(false)
+            onOpenArtifact?.(artifact)
+          }}
+        />
+      )}
     </div>
   )
 }

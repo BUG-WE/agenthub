@@ -354,6 +354,7 @@ function agentTaskRole(message) {
 
 function MessageBubble({
   message,
+  foldable = false,
   defaultCollapsed = false,
   onOpenArtifact,
   onOpenPreview,
@@ -387,12 +388,12 @@ function MessageBubble({
 
   if (!isUser) {
     const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()
-    const showCollapsedBody = defaultCollapsed && collapsed
     const visualKey = agentVisualKey(sender)
     const status = inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming, messageStreaming })
     const role = agentTaskRole(message)
     const streaming = status === 'running'
-    const canToggle = Boolean(defaultCollapsed)
+    const canToggle = Boolean(foldable || defaultCollapsed)
+    const showCollapsedBody = canToggle && collapsed
     const foldBody = (
       <>
         {(reasoning || reasoningStreaming) && (

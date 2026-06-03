@@ -171,6 +171,7 @@ function normalizeMessage(message) {
     replySnapshot: message.reply_snapshot || null,
     pinned: Boolean(message.pinned),
     pinnedAt: message.pinned_at || null,
+    createdAt: message.created_at || null,
   }
 }
 

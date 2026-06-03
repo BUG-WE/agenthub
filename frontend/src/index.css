@@ -74,56 +74,17 @@ body {
     box-shadow 280ms ease-out;
 }
 
-.group-info-drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 25;
-  width: 340px;
-  height: 100%;
-  min-width: 0;
-  overflow: hidden;
-  pointer-events: none;
-  border-left: 1px solid #ECE9E4;
-  background: #fff;
-  opacity: 0;
-  contain: layout paint style;
-  transform: translate3d(100%, 0, 0);
-  will-change: transform, opacity;
-  transition:
-    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease-out;
-}
-
-.group-info-drawer--open {
-  pointer-events: auto;
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
-  transition:
-    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease-out;
-}
-
-.group-info-drawer__inner {
-  transform: translate3d(10px, 0, 0);
-  opacity: 0;
-  will-change: transform, opacity;
-  transition:
-    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease-out;
-}
-
-.group-info-drawer--open .group-info-drawer__inner {
-  transform: translate3d(0, 0, 0);
-  opacity: 1;
-}
+/*
+ * The group info drawer used to be an absolute-positioned overlay
+ * (transform: translateX(100%) → 0). It now uses the same flex-sibling
+ * + width-transition pattern as ArtifactDrawer / ArtifactLibraryPanel
+ * (Tailwind utilities on the element itself), so no bespoke CSS class
+ * is required any more.
+ */
 
 @media (prefers-reduced-motion: reduce) {
   .agent-detail-drawer,
-  .agent-detail-drawer--open,
-  .group-info-drawer,
-  .group-info-drawer--open,
-  .group-info-drawer__inner {
+  .agent-detail-drawer--open {
     transition: none;
   }
 }
