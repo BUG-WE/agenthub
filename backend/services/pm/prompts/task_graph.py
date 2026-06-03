@@ -31,6 +31,8 @@ def build_task_graph_messages(
 ) -> list[dict[str, Any]]:
     lines = [
         "Compile the current user request into a TaskGraph. Do not assign agents.",
+        "Use the recent compacted conversation context to resolve references to prior work, artifacts, or outputs.",
+        "If the current request omits the subject, infer it from that context instead of inventing a new topic.",
         f"Current user request: {user_content or '(attachment)'}",
     ]
     if recent_messages:

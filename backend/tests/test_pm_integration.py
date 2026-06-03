@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.models import AppSetting, Base, ChatMessage, ChatSession
 from backend.services.dispatcher import AgentDispatcher
+from backend.services.artifacts import content_with_artifact_context
 
 
 SINGLE_PLAN = (
@@ -250,6 +251,57 @@ def test_pm_planning_context_is_compacted(monkeypatch):
             assert long_secret not in prompt_text
             assert "old error" not in prompt_text
             assert len(prompt_text) < 3500
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_pm_worker_receives_prior_artifact_context_for_followup(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            previous_artifact = {
+                "id": "artifact-countdown",
+                "type": "html",
+                "title": "极简倒计时网页",
+                "filename": "index.html",
+                "code": "<h1>倒计时</h1><button>开始</button><button>暂停</button><button>重置</button>",
+            }
+            history = [
+                {
+                    "role": "user",
+                    "content": "写一个极简的倒计时网页，用户输入秒数，点击开始后倒数到0，支持暂停和重置。",
+                    "sender": "User",
+                    "kind": "message",
+                },
+                {
+                    "role": "assistant",
+                    "content": content_with_artifact_context("已生成可预览产物。", previous_artifact),
+                    "sender": "Qwen",
+                    "kind": "message",
+                },
+            ]
+            graph_json = (
+                '{"version":1,"strategy":"single","goal":"为上一轮网页写介绍文档",'
+                '"steps":[{"id":"t1","title":"撰写上一轮倒计时网页的介绍文档","kind":"write","depends_on":[],"done_when":"介绍文档完成"}]}'
+            )
+            plan_json = (
+                '{"version":1,"strategy":"single","goal":"为上一轮网页写介绍文档",'
+                '"tasks":[{"id":"t1","title":"撰写上一轮倒计时网页的介绍文档","assignee":"Qwen","depends_on":[],"done_when":"介绍文档完成"}]}'
+            )
+            dispatcher = _Dispatcher(replies=[graph_json, plan_json, "worker done"])
+
+            await dispatcher._run_group_flow(session, history, "写一个介绍文档", db_session)
+
+            worker_call = dispatcher.stream_calls[2]
+            worker_prompt = "\n".join(message["content"] for message in worker_call["history"])
+            assert worker_call["model_name"] == "Qwen"
+            assert "[Relevant conversation context]" in worker_prompt
+            assert "写一个极简的倒计时网页" in worker_prompt
+            assert "极简倒计时网页" in worker_prompt
+            assert "index.html" in worker_prompt
+            assert "写一个介绍文档" not in worker_prompt
 
         await _with_db(scenario)
 

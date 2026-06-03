@@ -186,10 +186,16 @@ def test_dependent_task_released_without_waiting_for_sibling_layer():
     _run(run())
 
 
-def test_worker_context_isolation():
+def test_worker_receives_compacted_context_without_sibling_tasks():
     async def run():
         dispatcher = _Dispatcher()
-        history = [{"role": "user", "content": "FULL HISTORY SECRET", "sender": "User"}]
+        history = [
+            {
+                "role": "assistant",
+                "content": "Previous result: a countdown page artifact named index.html.",
+                "sender": "Qwen",
+            }
+        ]
         executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "GLOBAL GOAL", history)
         tasks = [
             _task("t1", "Claude"),
@@ -204,8 +210,8 @@ def test_worker_context_isolation():
         assert "GLOBAL GOAL" in prompt_text
         assert "title t2" in prompt_text
         assert "done t2" in prompt_text
+        assert "Previous result: a countdown page artifact named index.html." in prompt_text
         assert "Claude output" in prompt_text
-        assert "FULL HISTORY SECRET" not in prompt_text
         assert "title t3" not in prompt_text
         assert "done t3" not in prompt_text
 

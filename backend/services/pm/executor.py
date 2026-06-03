@@ -39,13 +39,21 @@ class TaskResult:
 StatusCallback = Callable[[Task, TaskStatus, str | None], Awaitable[None] | None]
 
 
-def build_worker_prompt(task: Task, goal: str, dep_results: dict[str, TaskResult]) -> list[dict[str, Any]]:
+def build_worker_prompt(
+    task: Task,
+    goal: str,
+    dep_results: dict[str, TaskResult],
+    conversation_context: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": (
                 "You are being assigned one focused subtask by a project manager. "
-                "Complete only this subtask using the provided inputs."
+                "Complete only this subtask using the provided inputs. "
+                "If the current task refers to prior work with phrases like this, it, previous result, "
+                "previous round, just now, or their non-English equivalents, or asks for a document/summary "
+                "without restating the subject, resolve that reference from the conversation context below."
             ),
             "sender": "AgentHub",
         },
@@ -55,6 +63,21 @@ def build_worker_prompt(task: Task, goal: str, dep_results: dict[str, TaskResult
             "sender": "AgentHub",
         },
     ]
+    if conversation_context:
+        lines = ["[Relevant conversation context]"]
+        for message in conversation_context:
+            sender = str(message.get("sender") or message.get("role") or "unknown")
+            content = str(message.get("content") or "").strip()
+            if content:
+                lines.append(f"- {sender}: {content}")
+        if len(lines) > 1:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "\n".join(lines),
+                    "sender": "AgentHub",
+                }
+            )
     for dep_id in task.depends_on:
         result = dep_results[dep_id]
         messages.append(
@@ -173,7 +196,7 @@ class TaskGraphExecutor:
             return result
 
         await self._emit_status(task, TaskStatus.RUNNING, None)
-        prompt = build_worker_prompt(task, self.goal, previous_results)
+        prompt = build_worker_prompt(task, self.goal, previous_results, self.history)
         try:
             async with self.session_factory() as branch_db:
                 reply = await self.dispatcher._stream_agent_reply(

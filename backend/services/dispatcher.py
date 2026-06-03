@@ -631,10 +631,12 @@ class AgentDispatcher:
                 await db_session.commit()
                 await self._broadcast(db_session, session.id, serialize_message(plan_message))
 
+        worker_context = self._pm_recent_context(history, user_content)
+
         if plan.strategy is Strategy.SINGLE:
             task = plan.tasks[0]
             await self.broadcast_note(session, db_session, f"PM 决定：直接由 {task.assignee} 处理")
-            prompt = build_worker_prompt(task, plan.goal, {})
+            prompt = build_worker_prompt(task, plan.goal, {}, worker_context)
             await update_current_task_status(task, TaskStatus.RUNNING)
             try:
                 await self._stream_agent_reply(
@@ -659,7 +661,7 @@ class AgentDispatcher:
             session=session,
             session_factory=AsyncSessionLocal,
             available_agents=available_agents,
-            history=self._pm_recent_context(history, user_content),
+            history=worker_context,
             status_callback=update_current_task_status,
         )
         await scheduler.run(plan)
