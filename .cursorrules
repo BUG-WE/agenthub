@@ -1,0 +1,27 @@
+# AgentHub — Cursor / AI 编码规则
+# 完整版见 CLAUDE.md；本文件是精简硬规则。
+
+## 项目
+IM 式多 Agent 协作平台。后端 FastAPI + SQLAlchemy async + SQLite + WebSocket；
+前端 React + Vite + Tailwind + lucide-react。核心是 PM 式调度器（backend/services/pm/）。
+
+## 调度器闭环（群聊）
+TaskGraph 编译(prompts/task_graph.py) → Router 按标签派人(prompts/router.py) →
+校验(validator) → 广播 kind=task_plan → 执行器并行(executor) → PM 在环复盘(scheduler, Verdict + MAX_ROUNDS)。
+worker 只拿 goal+本任务+直接依赖产出；只有 Orchestrator 持全局。
+
+## 硬规则（必须遵守）
+- 不改 _run_single_flow；不引入 alembic（迁移走 database.py:init_db 的 ALTER TABLE）。
+- 不改 call_llm_stream 签名；worker 调用统一走 _stream_agent_reply。
+- 不删 _run_group_flow_legacy / LEGACY_ORCHESTRATOR_SYSTEM_PROMPT（降级用）。
+- worker prompt 禁止注入完整 plan / 全量历史 / 兄弟任务。
+- Orchestrator/Router/Verdict 的 LLM 输出只允许 JSON，无 markdown 围栏、无 JSON 外文字。
+- PM 在环必须有 MAX_ROUNDS 护栏。
+- React：所有 Hooks 必须在任何 early return 之前无条件调用（否则整页白屏）。
+- 侧面板（ArtifactDrawer/SchedulerSidebar）用 fixed/absolute + transform 滑入，不参与主栏 flex 布局。
+
+## 约定
+- PM schema 结构校验放 schema.py，语义校验放 validator.py。
+- 真正生效的 PM prompt 在 services/pm/prompts/；勿改历史遗留 registry.PM_ORCHESTRATOR_SYSTEM_PROMPT。
+- 改动后：backend/.venv/Scripts/python.exe -m pytest backend/tests（基线 84 passed）+ 前端 npm run build。
+- 中文用户请求：goal/title/done_when 用中文；agent 名保持原样。
