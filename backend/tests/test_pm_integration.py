@@ -193,11 +193,13 @@ def test_single_emits_note_then_one_agent(monkeypatch):
             assert notes[0].startswith("PM 分析：")
             assert "Qwen" in notes[0]
             assert notes[-1].startswith("PM 总结：")
-            # Summary no longer echoes the worker body — it now ships a short
-            # "已交付" marker plus the task status line. Worker text remains
-            # visible in its own bubble above.
-            assert "已交付" in notes[-1]
+            assert "完成 1 / 失败 0 / 受阻 0" in notes[-1]
             assert "worker done" not in notes[-1]
+            summary = next(payload["meta"] for payload in manager.payloads if (payload.get("meta") or {}).get("subtype") == "summary")
+            assert summary["total_tasks"] == 1
+            assert summary["completion_rate"] == 100
+            assert summary["duration_ms"] is not None
+            assert "items" not in summary
 
         await _with_db(scenario)
 

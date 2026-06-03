@@ -147,7 +147,7 @@ def test_plan_analysis_note_explains_plan_shape():
     assert meta["tasks"][1]["depends_on"] == ["t1"]
 
 
-def test_final_summary_note_reports_statuses_and_outputs():
+def test_final_summary_note_reports_dashboard_totals():
     plan = _plan([_task("t1", assignee="Qwen"), _task("t2", assignee="BugWe", depends_on=["t1"])])
     note, meta = build_final_summary_note(
         plan,
@@ -159,26 +159,21 @@ def test_final_summary_note_reports_statuses_and_outputs():
 
     assert note.startswith("PM 总结：")
     assert "完成 1 / 失败 1 / 受阻 0" in note
-    assert "t1 [完成] Qwen" in note
-    # Summary deliberately does NOT echo the worker body — the agent
-    # bubble above already shows the full text. Brief is a short label.
+    assert "t1" not in note
+    assert "Qwen" not in note
+    assert "BugWe" not in note
     assert "draft is ready" not in note
-    assert "已交付" in note
-    assert "t2 [失败] BugWe" in note
-    assert "boom" in note
+    assert "boom" not in note
 
     assert meta["subtype"] == "summary"
     assert meta["counts"] == {"ok": 1, "failed": 1, "blocked": 0}
     assert meta["headline"] == "还有未完成项"
-    statuses = {item["id"]: item["status"] for item in meta["items"]}
-    assert statuses == {"t1": "ok", "t2": "failed"}
-    errors = {item["id"]: item["error"] for item in meta["items"]}
-    assert errors["t2"] == "boom"
-    briefs = {item["id"]: item["brief"] for item in meta["items"]}
-    # Successful pure-text task → short marker, not the worker body.
-    assert briefs["t1"] == "已交付"
-    # Failed task → carries the error string.
-    assert "boom" in briefs["t2"]
+    assert meta["total_tasks"] == 2
+    assert meta["pending_count"] == 0
+    assert meta["completion_rate"] == 50
+    assert meta["artifact_count"] == 0
+    assert meta["deployment_count"] == 0
+    assert "items" not in meta
 
 
 def test_rework_adds_round():
@@ -315,6 +310,10 @@ def test_scheduler_emits_final_summary_note():
         await scheduler.run(_plan([_task("t1")]))
 
         assert any(note.startswith("PM 总结：") for note in dispatcher.notes)
-        assert any("t1 [完成]" in note for note in dispatcher.notes)
+        assert not any("t1 [完成]" in note for note in dispatcher.notes)
+        summary_meta = next(meta for meta in dispatcher.note_metas if meta and meta.get("subtype") == "summary")
+        assert summary_meta["total_tasks"] == 1
+        assert summary_meta["completion_rate"] == 100
+        assert summary_meta["duration_ms"] is not None
 
     _run(run())

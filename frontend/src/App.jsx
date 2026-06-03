@@ -172,6 +172,7 @@ function normalizeMessage(message) {
     pinned: Boolean(message.pinned),
     pinnedAt: message.pinned_at || null,
     createdAt: message.created_at || null,
+    meta: message.meta || null,
   }
 }
 

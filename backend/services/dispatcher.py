@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Protocol
@@ -798,6 +799,7 @@ class AgentDispatcher:
             )
             prompt = build_worker_prompt(task, plan.goal, {}, worker_context)
             await update_current_task_status(task, TaskStatus.RUNNING)
+            execution_started_at = time.perf_counter()
             try:
                 reply = await self._stream_agent_reply(
                     session=session,
@@ -835,6 +837,7 @@ class AgentDispatcher:
                             error=message,
                         )
                     },
+                    duration_ms=max(0, round((time.perf_counter() - execution_started_at) * 1000)),
                 )
                 await self.broadcast_note(
                     session,
@@ -857,6 +860,7 @@ class AgentDispatcher:
                         deployment=reply.deployment,
                     )
                 },
+                duration_ms=max(0, round((time.perf_counter() - execution_started_at) * 1000)),
             )
             await self.broadcast_note(
                 session,

@@ -219,9 +219,15 @@ function buildPlanTaskMessageMetaMap(messages, planMessage) {
 }
 
 function shouldHideSingleDecisionNote(message, index, messages) {
-  if (message.kind !== 'note' || !/^PM 决定：直接由 .+ 处理$/.test(message.content || '')) {
-    return false
-  }
+  // Hide the "PM 决定：直接由 X 处理" note when the preceding task_plan is
+  // already a single-task plan — the SchedulerSidebar and opening PM
+  // analysis note already show the same info. Prefer the structured
+  // meta.subtype signal, but keep the legacy regex fallback so older
+  // messages without meta still collapse.
+  if (message.kind !== 'note') return false
+  const isDecision = message.meta?.subtype === 'decision'
+    || /^PM 决定：直接由 .+ 处理$/.test(message.content || '')
+  if (!isDecision) return false
   const previous = messages[index - 1]
   if (!previous || previous.kind !== 'task_plan') return false
   const plan = parseTaskPlanMessage(previous)

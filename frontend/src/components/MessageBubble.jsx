@@ -4,6 +4,7 @@ import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import AgentFoldCard from './AgentFoldCard'
 import CopyButton from './CopyButton'
+import PMNoteCard, { canRenderPMNote } from './PMNoteCard'
 import ReasoningPanel from './ReasoningPanel'
 
 function taskStatusSteps(status) {
@@ -376,6 +377,23 @@ function MessageBubble({
   }, [message.id, defaultCollapsed])
 
   if (isTaskPlan) return null
+
+  // Structured PM notices (summary / decision / failure / rework / cutoff)
+  // render as purpose-built cards inline in the chat stream, without the
+  // standard agent-bubble chrome (avatar, sender label, fold/collapse).
+  // Falls through to the legacy text bubble below when meta is missing or
+  // intentionally left as plain Markdown, such as plan_analysis.
+  if (isNote && canRenderPMNote(message.meta)) {
+    const subtype = message.meta.subtype
+    const isInline = subtype === 'decision' || subtype === 'failure' || subtype === 'rework' || subtype === 'cutoff'
+    return (
+      <div id={`message-${message.id}`} className={`px-6 ${isInline ? 'py-1' : 'py-2.5'} scroll-mt-20`}>
+        <div className="mx-auto w-full max-w-[840px]">
+          <PMNoteCard message={message} />
+        </div>
+      </div>
+    )
+  }
 
   if (!isUser) {
     const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()

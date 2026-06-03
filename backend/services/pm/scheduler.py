@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -61,7 +62,12 @@ def build_plan_analysis_note(plan: TaskPlan) -> tuple[str, dict]:
     return "\n".join(lines), meta
 
 
-def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> tuple[str, dict]:
+def build_final_summary_note(
+    plan: TaskPlan,
+    results: dict[str, TaskResult],
+    *,
+    duration_ms: int | None = None,
+) -> tuple[str, dict]:
     """Build the closing PM note + meta for the summary card.
 
     Returns ``(content, meta)``. Meta carries the per-task status, brief,
@@ -76,7 +82,12 @@ def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> 
             "subtype": "summary",
             "goal": goal,
             "counts": {"ok": 0, "failed": 0, "blocked": 0},
-            "items": [],
+            "total_tasks": len(plan.tasks),
+            "pending_count": len(plan.tasks),
+            "completion_rate": 0,
+            "duration_ms": duration_ms,
+            "artifact_count": 0,
+            "deployment_count": 0,
             "headline": "尚未产生任务结果",
         }
         return f"PM 总结：目标「{goal}」尚未产生任务结果。", meta_empty
@@ -92,35 +103,30 @@ def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> 
     else:
         headline = "已完成"
 
-    items_meta: list[dict] = []
+    total_tasks = max(len(plan.tasks), len(ordered_results))
+    finished_tasks = counts["ok"] + counts["failed"] + counts["blocked"]
+    pending_count = max(total_tasks - finished_tasks, 0)
+    completion_rate = round((counts["ok"] / total_tasks) * 100) if total_tasks else 0
+    artifact_count = sum(1 for result in ordered_results if result.artifact)
+    deployment_count = sum(1 for result in ordered_results if result.deployment)
+
     lines = [
         (
             f"PM 总结：目标「{goal}」{headline}。"
             f"任务结果：完成 {counts['ok']} / 失败 {counts['failed']} / 受阻 {counts['blocked']}。"
         )
     ]
-    for result in ordered_results:
-        status = str(getattr(result.status, "value", result.status))
-        label = _status_label(status)
-        brief = _result_brief(result)
-        lines.append(f"- {result.task_id} [{label}] {result.assignee}：{brief}")
-        items_meta.append(
-            {
-                "id": result.task_id,
-                "assignee": result.assignee,
-                "status": status,
-                "brief": brief,
-                "error": result.error,
-                "has_artifact": bool(result.artifact),
-                "has_deployment": bool(result.deployment),
-            }
-        )
 
     meta = {
         "subtype": "summary",
         "goal": goal,
         "counts": counts,
-        "items": items_meta,
+        "total_tasks": total_tasks,
+        "pending_count": pending_count,
+        "completion_rate": completion_rate,
+        "duration_ms": duration_ms,
+        "artifact_count": artifact_count,
+        "deployment_count": deployment_count,
         "headline": headline,
     }
     return "\n".join(lines), meta
@@ -151,6 +157,7 @@ class PMScheduler:
         self.max_rounds = max_rounds
 
     async def run(self, plan: TaskPlan) -> dict[str, TaskResult]:
+        started_at = time.perf_counter()
         executor = self.executor or TaskGraphExecutor(
             self.dispatcher,
             self.session,
@@ -197,7 +204,8 @@ class PMScheduler:
             )
             pending = list(verdict.tasks)
 
-        summary_content, summary_meta = build_final_summary_note(plan, all_results)
+        duration_ms = max(0, round((time.perf_counter() - started_at) * 1000))
+        summary_content, summary_meta = build_final_summary_note(plan, all_results, duration_ms=duration_ms)
         await self._note(summary_content, subtype=summary_meta["subtype"], meta=summary_meta)
         return all_results
 
