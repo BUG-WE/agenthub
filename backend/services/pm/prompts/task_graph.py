@@ -17,6 +17,7 @@ def build_task_graph_system_prompt() -> str:
         "For each step choose kind from: produce, write, design, review, analyze, summarize, transform, answer. "
         "Use the same natural language as the user's request for goal, title, and done_when. For Chinese user "
         "requests, these fields must be Chinese.\n"
+        "Step ids must be exactly t1, t2, t3... in order. Never use s1, step1, task1, or any other id prefix.\n"
         "Return only one JSON object, with no markdown fences and no text outside JSON:\n"
         "{\"version\":1,\"strategy\":\"single\"|\"plan\",\"goal\":\"one sentence goal\","
         "\"steps\":[{\"id\":\"t1\",\"title\":\"...\",\"kind\":\"produce|write|design|review|analyze|summarize|transform|answer\","

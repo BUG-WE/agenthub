@@ -5,7 +5,6 @@ import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import AgentFoldCard from './AgentFoldCard'
 import CopyButton from './CopyButton'
 import ReasoningPanel from './ReasoningPanel'
-import NoteBubble from './NoteBubble'
 
 function taskStatusSteps(status) {
   if (!status) return []
@@ -315,7 +314,7 @@ function agentVisualKey(sender) {
   if (value.includes('codex')) return 'codex'
   if (value.includes('claude')) return 'claude'
   if (value.includes('qwen')) return 'qwen'
-  if (value.includes('orchestrator')) return 'orch'
+  if (value.includes('orchestrator') || value.includes('agenthub') || value.includes('pm')) return 'orch'
   return 'agent'
 }
 
@@ -366,7 +365,8 @@ function MessageBubble({
   const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned, streaming: messageStreaming } = message
   const artifacts = artifactItems(artifact)
   const kind = message.kind || 'message'
-  const isSystemKind = kind === 'task_plan' || kind === 'note'
+  const isTaskPlan = kind === 'task_plan'
+  const isNote = kind === 'note'
   const [collapsed, setCollapsed] = useState(Boolean(defaultCollapsed))
   // Reasoning is mid-stream when we have think text but the visible body has not started yet.
   const reasoningStreaming = !isUser && !content && Boolean(reasoning)
@@ -375,22 +375,15 @@ function MessageBubble({
     setCollapsed(Boolean(defaultCollapsed))
   }, [message.id, defaultCollapsed])
 
-  if (isSystemKind) {
-    return (
-      <div id={`message-${message.id}`} className="group/message px-5 py-1 scroll-mt-20">
-        <div className="ml-[38px] max-w-[72%]">
-          {kind === 'task_plan' && null}
-          {kind === 'note' && <NoteBubble content={content} />}
-        </div>
-      </div>
-    )
-  }
+  if (isTaskPlan) return null
 
   if (!isUser) {
     const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()
-    const visualKey = agentVisualKey(sender)
+    const displaySender = isNote ? 'PM 调度器' : sender
+    const displayAvatar = isNote ? '🤖' : avatar
+    const visualKey = agentVisualKey(isNote ? 'PM 调度器' : sender)
     const status = inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming, messageStreaming })
-    const role = agentTaskRole(message)
+    const role = isNote ? '调度与复盘' : agentTaskRole(message)
     const streaming = status === 'running'
     const canToggle = Boolean(foldable || defaultCollapsed)
     const showCollapsedBody = canToggle && collapsed
@@ -418,14 +411,14 @@ function MessageBubble({
               className="flex h-8 w-8 items-center justify-center rounded-full border border-[#ECE9E4] text-[17px]"
               style={{ backgroundColor: AGENT_AVATAR_BG[visualKey] }}
             >
-              <span className="leading-none">{avatar}</span>
+              <span className="leading-none">{displayAvatar}</span>
             </span>
             <span className={`absolute -bottom-0.5 -right-0.5 h-[11px] w-[11px] rounded-full border-2 border-[#FAFAF9] ${statusBadgeClass(status)}`} />
           </div>
 
           <div className="min-w-0 flex-1 space-y-2">
             <div className="mt-px flex items-center gap-1.5 text-[12px] font-semibold text-[#6B6660]">
-              <span>{sender}</span>
+              <span>{displaySender}</span>
               {role && (
                 <>
                   <span className="font-normal text-[#9A938B]">·</span>
@@ -463,14 +456,16 @@ function MessageBubble({
                 >
                   {pinned ? <PinOff size={13} /> : <Pin size={13} />}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onRegenerate?.(message)}
-                  className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
-                  title="重新生成"
-                >
-                  <RotateCcw size={13} />
-                </button>
+                {!isNote && (
+                  <button
+                    type="button"
+                    onClick={() => onRegenerate?.(message)}
+                    className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
+                    title="重新生成"
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                )}
                 <CopyButton text={() => messagePlainText(message)} title="复制消息" />
               </div>
             )}

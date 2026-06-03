@@ -17,11 +17,11 @@ from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
 from ..schemas import avatar_for_sender, serialize_message
 from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
 from .pm.compat import parse_plan_json, parse_task_graph_json
-from .pm.executor import TaskStatus, build_worker_prompt
+from .pm.executor import TaskResult, TaskStatus, build_worker_prompt
 from .pm.flags import use_pm_scheduler
 from .pm.prompts.router import build_router_messages, build_router_system_prompt
 from .pm.prompts.task_graph import build_task_graph_messages, build_task_graph_system_prompt
-from .pm.scheduler import PMScheduler
+from .pm.scheduler import PMScheduler, build_final_summary_note, build_plan_analysis_note
 from .pm.schema import Strategy, Task, TaskGraph, TaskPlan
 from .pm.validator import ValidationError as PMValidationError
 from .pm.validator import validate_plan, validate_task_graph
@@ -74,6 +74,11 @@ _REVIEW_TASK_RE = re.compile(r"(审查|审核|评审|复核|检查|校验|验证
 _BUILD_TASK_RE = re.compile(r"(设计|生成|写|实现|产出|草拟|create|design|generate|write|build|draft|implement)", re.IGNORECASE)
 _UNIT_TEST_TASK_RE = re.compile(r"(单元测试|测试用例|test|unit)", re.IGNORECASE)
 _ARCH_TASK_RE = re.compile(r"(架构|可扩展|扩展性|设计评估|architecture|scalab)", re.IGNORECASE)
+_ANALYZE_TASK_RE = re.compile(r"(评估|分析|调研|对比|建议|evaluate|assess|analysis|analy)", re.IGNORECASE)
+_PERSPECTIVE_PARALLEL_RE = re.compile(
+    r"分别从(?P<angles>.+?)(?:三个|3个)?(?:角度|方面|维度)(?P<body>.+?)(?:[，,]\s*最后(?P<final>.+))?$",
+    re.IGNORECASE,
+)
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 
 
@@ -376,6 +381,25 @@ def _is_final_summary_task(task: Task) -> bool:
     return bool(_FINAL_SUMMARY_RE.search(task.title))
 
 
+def _extract_parallel_perspective_request(content: str) -> tuple[list[str], str | None]:
+    match = _PERSPECTIVE_PARALLEL_RE.search(str(content or ""))
+    if not match:
+        return [], None
+
+    body = match.group("body").strip(" ，,。.;；:：")
+    angles = [
+        angle.strip(" ，,。.;；:：")
+        for angle in re.split(r"[、,，;；]", match.group("angles"))
+        if angle and angle.strip(" ，,。.;；:：")
+    ]
+    if len(angles) < 2 or not body:
+        return [], None
+
+    work_steps = [f"{angle}角度{body}" for angle in angles[:5]]
+    final = (match.group("final") or "").strip(" ，,。.;；:：") or None
+    return work_steps, final
+
+
 def _replace_task_dependencies(task: Task, depends_on: list[str]) -> Task:
     return Task(
         id=task.id,
@@ -613,6 +637,8 @@ class AgentDispatcher:
             )
             return await self._run_group_flow_legacy(session, fallback_history, user_content, db_session)
 
+        await self.broadcast_note(session, db_session, build_plan_analysis_note(plan))
+
         plan_payload = _plan_to_payload(plan)
         plan_message = await self.broadcast_synthetic(
             session,
@@ -639,7 +665,7 @@ class AgentDispatcher:
             prompt = build_worker_prompt(task, plan.goal, {}, worker_context)
             await update_current_task_status(task, TaskStatus.RUNNING)
             try:
-                await self._stream_agent_reply(
+                reply = await self._stream_agent_reply(
                     session=session,
                     model_name=task.assignee,
                     history=prompt,
@@ -651,8 +677,43 @@ class AgentDispatcher:
                 message = str(exc)
                 await update_current_task_status(task, TaskStatus.FAILED, message)
                 await self.broadcast_note(session, db_session, f"Task {task.id} failed: {message}")
+                await self.broadcast_note(
+                    session,
+                    db_session,
+                    build_final_summary_note(
+                        plan,
+                        {
+                            task.id: TaskResult(
+                                task_id=task.id,
+                                assignee=task.assignee,
+                                status=TaskStatus.FAILED,
+                                content="",
+                                artifact=None,
+                                deployment=None,
+                                error=message,
+                            )
+                        },
+                    ),
+                )
                 return
             await update_current_task_status(task, TaskStatus.OK)
+            await self.broadcast_note(
+                session,
+                db_session,
+                build_final_summary_note(
+                    plan,
+                    {
+                        task.id: TaskResult(
+                            task_id=task.id,
+                            assignee=task.assignee,
+                            status=TaskStatus.OK,
+                            content=reply.content,
+                            artifact=reply.artifact,
+                            deployment=reply.deployment,
+                        )
+                    },
+                ),
+            )
             return
 
         await db_session.commit()
@@ -1061,18 +1122,27 @@ class AgentDispatcher:
         if not _PARALLEL_INTENT_RE.search(content):
             return plan
 
-        raw_steps = [
-            step.strip(" ，,。.;；:：")
-            for step in re.split(r"[、,，;；]", content)
-            if step and step.strip(" ，,。.;；:：")
-        ]
-        work_steps = [
-            step
-            for step in raw_steps
-            if not _PARALLEL_INTENT_RE.fullmatch(step)
-            and not _FINAL_SUMMARY_RE.search(step)
-            and (_UNIT_TEST_TASK_RE.search(step) or _REVIEW_TASK_RE.search(step) or _ARCH_TASK_RE.search(step) or _BUILD_TASK_RE.search(step))
-        ]
+        work_steps, final_step = _extract_parallel_perspective_request(content)
+        if not work_steps:
+            raw_steps = [
+                step.strip(" ，,。.;；:：")
+                for step in re.split(r"[、,，;；]", content)
+                if step and step.strip(" ，,。.;；:：")
+            ]
+            work_steps = [
+                step
+                for step in raw_steps
+                if not _PARALLEL_INTENT_RE.fullmatch(step)
+                and not _FINAL_SUMMARY_RE.search(step)
+                and (
+                    _UNIT_TEST_TASK_RE.search(step)
+                    or _REVIEW_TASK_RE.search(step)
+                    or _ARCH_TASK_RE.search(step)
+                    or _BUILD_TASK_RE.search(step)
+                    or _ANALYZE_TASK_RE.search(step)
+                )
+            ]
+            final_step = None
         if len(work_steps) < 2:
             return plan
 
@@ -1099,15 +1169,16 @@ class AgentDispatcher:
                 )
             )
 
-        if _FINAL_SUMMARY_RE.search(content) and len(tasks) < 6:
-            summary_assignee = _pick_member_for_text("summary report", member_names, plan.tasks[0].assignee)
+        if (final_step or _FINAL_SUMMARY_RE.search(content)) and len(tasks) < 6:
+            summary_title = _trim_prompt_text(final_step or ("汇总优先级建议" if _prefers_chinese(content) else "Synthesize final recommendation"), 120)
+            summary_assignee = _pick_member_for_text(summary_title, member_names, plan.tasks[0].assignee)
             tasks.append(
                 Task(
                     id=f"t{len(tasks) + 1}",
-                    title="汇总评审报告" if chinese else "Synthesize final report",
+                    title=summary_title if chinese else "Synthesize final report",
                     assignee=summary_assignee,
                     depends_on=[task.id for task in tasks],
-                    done_when="整合各项结果，形成一份结构化评审报告。" if chinese else "A structured final report integrates the work item results.",
+                    done_when=f"整合各项结果，形成{summary_title}。" if chinese else "A structured final report integrates the work item results.",
                 )
             )
 

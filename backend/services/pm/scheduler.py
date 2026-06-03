@@ -16,6 +16,55 @@ from .validator import validate_verdict
 ReviewCallback = Callable[[str, dict[str, TaskResult], int], Verdict | None | Awaitable[Verdict | None]]
 
 
+def build_plan_analysis_note(plan: TaskPlan) -> str:
+    """Build a user-facing PM note that explains the scheduling choice."""
+    goal = _clip(plan.goal, 180)
+    if len(plan.tasks) == 1:
+        task = plan.tasks[0]
+        return (
+            f"PM 分析：目标是「{goal}」。这次不需要拆成多路任务，"
+            f"直接由 {task.assignee} 处理「{_clip(task.title, 120)}」。"
+            f"交付标准：{_clip(task.done_when, 160)}"
+        )
+
+    lines = [
+        f"PM 分析：目标是「{goal}」。这次需要 {len(plan.tasks)} 个任务协作，我会按依赖关系推进："
+    ]
+    for task in plan.tasks:
+        dependency = f"；依赖 {', '.join(task.depends_on)}" if task.depends_on else ""
+        lines.append(f"- {task.id} · {task.assignee}：{_clip(task.title, 120)}{dependency}")
+    return "\n".join(lines)
+
+
+def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> str:
+    """Build the closing PM note from task statuses and concise outputs."""
+    ordered_results = _ordered_results(plan, results)
+    if not ordered_results:
+        return f"PM 总结：目标「{_clip(plan.goal, 180)}」尚未产生任务结果。"
+
+    counts = {"ok": 0, "failed": 0, "blocked": 0}
+    for result in ordered_results:
+        status = str(getattr(result.status, "value", result.status))
+        if status in counts:
+            counts[status] += 1
+
+    if counts["failed"] or counts["blocked"]:
+        headline = "还有未完成项"
+    else:
+        headline = "已完成"
+    lines = [
+        (
+            f"PM 总结：目标「{_clip(plan.goal, 180)}」{headline}。"
+            f"任务结果：完成 {counts['ok']} / 失败 {counts['failed']} / 受阻 {counts['blocked']}。"
+        )
+    ]
+    for result in ordered_results:
+        status = str(getattr(result.status, "value", result.status))
+        label = _status_label(status)
+        lines.append(f"- {result.task_id} [{label}] {result.assignee}：{_result_brief(result)}")
+    return "\n".join(lines)
+
+
 class PMScheduler:
     def __init__(
         self,
@@ -76,6 +125,7 @@ class PMScheduler:
             await self._note(f"PM requested rework after round {round_no}: {len(verdict.tasks)} task(s).")
             pending = list(verdict.tasks)
 
+        await self._note(build_final_summary_note(plan, all_results))
         return all_results
 
     async def _ask_pm_review(self, plan: TaskPlan, results: dict[str, TaskResult], round_no: int) -> Verdict | None:
@@ -178,6 +228,63 @@ def _review_system_prompt(available_agents: set[str]) -> str:
         f"Current group members available as assignees: {names}. "
         "Never assign rework to an agent that is not in this group."
     )
+
+
+def _ordered_results(plan: TaskPlan, results: dict[str, TaskResult]) -> list[TaskResult]:
+    ordered: list[TaskResult] = []
+    seen: set[str] = set()
+    for task in plan.tasks:
+        result = results.get(task.id)
+        if result is None:
+            continue
+        ordered.append(result)
+        seen.add(task.id)
+    for task_id, result in results.items():
+        if task_id not in seen:
+            ordered.append(result)
+    return ordered
+
+
+def _status_label(status: str) -> str:
+    return {
+        "ok": "完成",
+        "failed": "失败",
+        "blocked": "受阻",
+        "running": "进行中",
+    }.get(status, status)
+
+
+def _result_brief(result: TaskResult) -> str:
+    if result.error:
+        return _clip(f"错误：{result.error}", 180)
+
+    parts: list[str] = []
+    body = " ".join(str(result.content or "").split())
+    if body:
+        parts.append(_clip(body, 180))
+
+    artifact = result.artifact if isinstance(result.artifact, dict) else None
+    if artifact:
+        title = artifact.get("title") or artifact.get("filename") or artifact.get("type") or "产物"
+        parts.append(f"产物：{_clip(str(title), 80)}")
+
+    deployment = result.deployment if isinstance(result.deployment, dict) else None
+    if deployment:
+        status = deployment.get("status") or "ready"
+        url = deployment.get("url")
+        deployment_text = f"部署：{status}"
+        if url:
+            deployment_text += f" {url}"
+        parts.append(_clip(deployment_text, 120))
+
+    return "；".join(parts) if parts else "无文本产出"
+
+
+def _clip(value: str, limit: int) -> str:
+    text = str(value or "").replace("\n", " ").strip()
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit].rstrip()}..."
 
 
 def _agent_with_system_prompt(agent: Any, system_prompt: str) -> Any:

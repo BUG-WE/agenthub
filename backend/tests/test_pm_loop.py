@@ -2,7 +2,12 @@ import asyncio
 from dataclasses import dataclass
 
 from backend.services.pm.executor import TaskResult, TaskStatus
-from backend.services.pm.scheduler import PMScheduler, build_review_prompt_messages
+from backend.services.pm.scheduler import (
+    PMScheduler,
+    build_final_summary_note,
+    build_plan_analysis_note,
+    build_review_prompt_messages,
+)
 from backend.services.pm.schema import Task, TaskPlan, Verdict
 
 
@@ -120,6 +125,36 @@ def test_done_stops():
     _run(run())
 
 
+def test_plan_analysis_note_explains_plan_shape():
+    plan = _plan([_task("t1", assignee="Qwen"), _task("t2", assignee="BugWe", depends_on=["t1"])])
+
+    note = build_plan_analysis_note(plan)
+
+    assert note.startswith("PM 分析：")
+    assert "2 个任务协作" in note
+    assert "t1 · Qwen" in note
+    assert "t2 · BugWe" in note
+    assert "依赖 t1" in note
+
+
+def test_final_summary_note_reports_statuses_and_outputs():
+    plan = _plan([_task("t1", assignee="Qwen"), _task("t2", assignee="BugWe", depends_on=["t1"])])
+    note = build_final_summary_note(
+        plan,
+        {
+            "t1": _result("t1", "Qwen", status=TaskStatus.OK, content="draft is ready"),
+            "t2": _result("t2", "BugWe", status=TaskStatus.FAILED, content="", error="boom"),
+        },
+    )
+
+    assert note.startswith("PM 总结：")
+    assert "完成 1 / 失败 1 / 受阻 0" in note
+    assert "t1 [完成] Qwen" in note
+    assert "draft is ready" in note
+    assert "t2 [失败] BugWe" in note
+    assert "boom" in note
+
+
 def test_rework_adds_round():
     async def run():
         rework_task = _task("t2", assignee="BugWe", depends_on=["t1"])
@@ -212,5 +247,19 @@ def test_verdict_parse_fail_is_conservative():
         await scheduler.run(_plan())
 
         assert len(executor.calls) == 1
+
+    _run(run())
+
+
+def test_scheduler_emits_final_summary_note():
+    async def run():
+        dispatcher = _Dispatcher()
+        executor = _Executor()
+        scheduler = _scheduler(dispatcher=dispatcher, executor=executor)
+
+        await scheduler.run(_plan([_task("t1")]))
+
+        assert any(note.startswith("PM 总结：") for note in dispatcher.notes)
+        assert any("t1 [完成]" in note for note in dispatcher.notes)
 
     _run(run())

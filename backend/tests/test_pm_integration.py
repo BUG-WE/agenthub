@@ -120,6 +120,17 @@ def _payload_kinds(payloads):
     return [payload["kind"] for payload in payloads]
 
 
+def _note_contents(payloads):
+    return [payload["content"] for payload in payloads if payload.get("kind") == "note"]
+
+
+def _first_task_plan_payload(payloads):
+    for payload in payloads:
+        if payload.get("kind") == "task_plan":
+            return json.loads(payload["content"])
+    raise AssertionError("missing task_plan payload")
+
+
 def _task_plan_statuses(payloads):
     statuses = []
     for payload in payloads:
@@ -175,11 +186,14 @@ def test_single_emits_note_then_one_agent(monkeypatch):
             assert "answer" in worker_prompt
             assert "answer directly" in worker_prompt
             assert '"strategy"' not in worker_prompt
-            assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
+            assert _payload_kinds(manager.payloads) == ["note", "task_plan", "note", "task_plan", "task_plan", "note"]
             assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
             assert len(set(_task_plan_message_ids(manager.payloads))) == 1
-            assert manager.payloads[1]["kind"] == "note"
-            assert "Qwen" in manager.payloads[1]["content"]
+            notes = _note_contents(manager.payloads)
+            assert notes[0].startswith("PM 分析：")
+            assert "Qwen" in notes[0]
+            assert notes[-1].startswith("PM 总结：")
+            assert "worker done" in notes[-1]
 
         await _with_db(scenario)
 
@@ -198,9 +212,12 @@ def test_simple_greeting_uses_local_single_plan(monkeypatch):
             assert dispatcher.legacy_calls == 0
             assert [call["model_name"] for call in dispatcher.stream_calls] == ["Qwen"]
             assert dispatcher.stream_calls[0]["synthetic"] is False
-            assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
+            assert _payload_kinds(manager.payloads) == ["note", "task_plan", "note", "task_plan", "task_plan", "note"]
             assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
             assert len(set(_task_plan_message_ids(manager.payloads))) == 1
+            notes = _note_contents(manager.payloads)
+            assert notes[0].startswith("PM 分析：")
+            assert notes[-1].startswith("PM 总结：")
 
         await _with_db(scenario)
 
@@ -218,9 +235,12 @@ def test_env_unset_defaults_to_pm_scheduler(monkeypatch):
 
             assert dispatcher.legacy_calls == 0
             assert [call["model_name"] for call in dispatcher.stream_calls] == ["Orchestrator", "Orchestrator", "Qwen"]
-            assert _payload_kinds(manager.payloads) == ["task_plan", "note", "task_plan", "task_plan"]
+            assert _payload_kinds(manager.payloads) == ["note", "task_plan", "note", "task_plan", "task_plan", "note"]
             assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
             assert len(set(_task_plan_message_ids(manager.payloads))) == 1
+            notes = _note_contents(manager.payloads)
+            assert notes[0].startswith("PM 分析：")
+            assert notes[-1].startswith("PM 总结：")
 
         await _with_db(scenario)
 
@@ -523,11 +543,11 @@ def test_simple_greeting_uses_group_member_not_global_default(monkeypatch):
             await dispatcher._run_group_flow(session, [], "你好", db_session)
 
             assert [call["model_name"] for call in dispatcher.stream_calls] == ["BugWe"]
-            plan = json.loads(manager.payloads[0]["content"])
+            plan = _first_task_plan_payload(manager.payloads)
             assert plan["tasks"][0]["assignee"] == "BugWe"
             assert plan["tasks"][0]["title"] == "回应用户问候"
             assert plan["tasks"][0]["done_when"] == "用户收到简洁友好的回复。"
-            assert "Qwen" not in manager.payloads[0]["content"]
+            assert "Qwen" not in json.dumps(plan, ensure_ascii=False)
 
         await _with_db(scenario)
 
@@ -638,6 +658,36 @@ def test_parallel_request_single_is_rewritten_to_parallel_plan(monkeypatch):
     _run(run())
 
 
+def test_parallel_perspective_request_single_is_rewritten_to_summary_plan(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            monkeypatch.setattr("backend.services.dispatcher.PMScheduler", _SchedulerStub)
+            dispatcher = _Dispatcher(manager=_Manager(), replies=_compile_replies(worker_reply=""))
+
+            await dispatcher._run_group_flow(
+                session,
+                [],
+                "分别从产品体验、前端实现、后端接口三个角度评估 AgentHub 的消息 Pin 功能，最后给出优先级建议",
+                db_session,
+            )
+
+            assert len(dispatcher.scheduler_runs) == 1
+            plan = dispatcher.scheduler_runs[0]
+            assert plan.strategy.value == "plan"
+            assert len(plan.tasks) == 4
+            assert [task.depends_on for task in plan.tasks[:3]] == [[], [], []]
+            assert plan.tasks[3].depends_on == ["t1", "t2", "t3"]
+            assert "产品体验" in plan.tasks[0].title
+            assert "前端实现" in plan.tasks[1].title
+            assert "后端接口" in plan.tasks[2].title
+            assert "优先级建议" in plan.tasks[3].title
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
 def test_chinese_request_localizes_english_pm_plan(monkeypatch):
     async def run():
         async def scenario(db_session, session):
@@ -648,7 +698,7 @@ def test_chinese_request_localizes_english_pm_plan(monkeypatch):
 
             await dispatcher._run_group_flow(session, [], "请写一份中文活动方案", db_session)
 
-            plan_payload = json.loads(manager.payloads[0]["content"])
+            plan_payload = _first_task_plan_payload(manager.payloads)
             assert plan_payload["goal"] == "请写一份中文活动方案"
             assert plan_payload["tasks"][0]["title"].startswith("处理任务：")
             assert plan_payload["tasks"][0]["done_when"].startswith("完成并给出中文结果：")
