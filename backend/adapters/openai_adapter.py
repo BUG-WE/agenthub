@@ -47,6 +47,40 @@ CODEX_SANDBOX = os.getenv("CODEX_SANDBOX", "read-only")
 AGENT_CLI_TIMEOUT_SECONDS = float(os.getenv("AGENT_CLI_TIMEOUT_SECONDS", "180"))
 
 
+def _env_optional_int(name: str) -> int | None:
+    """Return an int env var if set to a positive value, otherwise None.
+
+    Returning None lets us *omit* ``max_tokens`` from the API payload so the
+    provider can use its own model-aware default (mirrors Cline / Aider /
+    Cursor behaviour — see docs/AI_COLLAB_LOG.md). We only send an explicit
+    value when the operator opts in.
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+# Optional per-deployment cap; default is to omit max_tokens entirely.
+AGENTHUB_MAX_OUTPUT_TOKENS = _env_optional_int("AGENTHUB_MAX_OUTPUT_TOKENS")
+# Safety net so a stuck-at-"length" loop cannot run forever.
+AGENTHUB_MAX_CONTINUATION_ROUNDS = max(0, int(os.getenv("AGENTHUB_MAX_CONTINUATION_ROUNDS", "3") or 0))
+
+# Instruction we feed back when the provider truncated due to max-tokens.
+# Kept in English + Chinese so multilingual models follow it reliably.
+_CONTINUE_USER_PROMPT = (
+    "Continue exactly from where you stopped. Do not repeat any content already produced; "
+    "do not restart, summarise, or apologise. If you were inside a code or artifact block, "
+    "resume in the same block and close it properly.\n"
+    "请从你刚才中断的位置继续输出，不要重复已生成的内容，不要重启、总结或道歉；"
+    "若仍处于代码或产物块中，请在同一块内继续并正确闭合。"
+)
+
+
 @dataclass(frozen=True)
 class AdapterTestResult:
     ok: bool
@@ -93,6 +127,29 @@ def _agent_api_key(agent: Any, default: str = "") -> str:
 def _agent_guided_json(agent: Any) -> dict[str, Any] | None:
     value = _attr(agent, "guided_json", None) or _attr(agent, "guidedJson", None)
     return value if isinstance(value, dict) else None
+
+
+def _agent_max_output_tokens(agent: Any) -> int | None:
+    """Resolve max_tokens for a given agent.
+
+    Precedence: agent override → AGENTHUB_MAX_OUTPUT_TOKENS env → None (omit
+    from payload). Returning None is intentional — modern providers
+    (DashScope/Qwen, DeepSeek, vLLM, OpenAI) default to the model's own
+    max-output budget when the field is absent, which is what we want for
+    artifact-heavy responses.
+    """
+    raw = _attr(agent, "max_output_tokens", None)
+    if raw in (None, ""):
+        raw = _attr(agent, "maxOutputTokens", None)
+    if raw in (None, ""):
+        raw = _attr(agent, "max_tokens", None)
+    if raw in (None, ""):
+        return AGENTHUB_MAX_OUTPUT_TOKENS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return AGENTHUB_MAX_OUTPUT_TOKENS
+    return value if value > 0 else AGENTHUB_MAX_OUTPUT_TOKENS
 
 
 def _agent_cli_command(agent: Any) -> str:
@@ -492,42 +549,82 @@ class OpenAICompatibleAdapter(AgentAdapter):
             return
 
         client = AsyncOpenAI(base_url=_openai_base_url(api_base), api_key=api_key, timeout=self.timeout)
-        try:
-            kwargs: dict[str, Any] = {
-                "model": model,
-                "messages": _build_openai_messages(messages, agent),
-                "stream": True,
-                "max_tokens": 2048,
-                "temperature": 0.7,
-            }
-            guided_json = _agent_guided_json(agent)
-            if guided_json and self.provider == "vllm":
-                kwargs["extra_body"] = {"guided_json": guided_json}
-            response = await client.chat.completions.create(**kwargs)
-            # Track think-open state so we can bracket DeepSeek R1 / vLLM
-            # reasoning-parser output with `<think>…</think>`. Many newer
-            # OpenAI-compatible servers expose chain-of-thought via a separate
-            # `delta.reasoning_content` (sometimes `delta.reasoning`) field
-            # instead of `<think>` tags in the visible text — normalise both
-            # paths into the same in-text marker the parser already handles.
-            in_think = False
-            async for chunk in response:
-                delta = chunk.choices[0].delta
-                reasoning_part = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                text_part = delta.content
+        guided_json = _agent_guided_json(agent)
+        max_output_tokens = _agent_max_output_tokens(agent)
 
-                if reasoning_part:
-                    if not in_think:
-                        yield "<think>"
-                        in_think = True
-                    yield str(reasoning_part)
-                if text_part:
-                    if in_think:
-                        yield "</think>"
-                        in_think = False
-                    yield text_part
-            if in_think:
-                yield "</think>"
+        # Continuation loop: when the provider truncates due to max_tokens we
+        # transparently send an assistant(partial) + user("continue") pair so
+        # the visible output stays a single uninterrupted stream. Bounded by
+        # AGENTHUB_MAX_CONTINUATION_ROUNDS so a model stuck at finish_reason
+        # == "length" can't burn budget forever.
+        history: list[dict[str, Any]] = list(messages)
+        rounds_left = AGENTHUB_MAX_CONTINUATION_ROUNDS
+        try:
+            while True:
+                kwargs: dict[str, Any] = {
+                    "model": model,
+                    "messages": _build_openai_messages(history, agent),
+                    "stream": True,
+                    "temperature": 0.7,
+                }
+                if max_output_tokens is not None:
+                    kwargs["max_tokens"] = max_output_tokens
+                if guided_json and self.provider == "vllm":
+                    kwargs["extra_body"] = {"guided_json": guided_json}
+
+                response = await client.chat.completions.create(**kwargs)
+                # Track think-open state so we can bracket DeepSeek R1 / vLLM
+                # reasoning-parser output with `<think>…</think>`. Many newer
+                # OpenAI-compatible servers expose chain-of-thought via a
+                # separate `delta.reasoning_content` (sometimes
+                # `delta.reasoning`) field instead of `<think>` tags in the
+                # visible text — normalise both paths into the same in-text
+                # marker the parser already handles.
+                in_think = False
+                accumulated_text = ""
+                finish_reason: str | None = None
+                async for chunk in response:
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    delta = choice.delta
+                    if getattr(choice, "finish_reason", None):
+                        finish_reason = choice.finish_reason
+                    reasoning_part = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                    text_part = delta.content
+
+                    if reasoning_part:
+                        if not in_think:
+                            yield "<think>"
+                            in_think = True
+                        yield str(reasoning_part)
+                    if text_part:
+                        if in_think:
+                            yield "</think>"
+                            in_think = False
+                        accumulated_text += text_part
+                        yield text_part
+                if in_think:
+                    yield "</think>"
+
+                # Only continue when the cut-off was a token-budget truncation
+                # *and* the model actually produced visible content this round
+                # (otherwise we'd loop on an empty reply). Guided-JSON
+                # responses are also skipped — JSON continuation is brittle
+                # and the schema-constrained payload is rarely truncated.
+                if finish_reason != "length" or not accumulated_text.strip():
+                    break
+                if rounds_left <= 0:
+                    yield "\n\n[输出被截断：已达到最大续写轮次]"
+                    break
+                if guided_json and self.provider == "vllm":
+                    yield "\n\n[输出被截断：guided-JSON 模式不支持自动续写]"
+                    break
+                rounds_left -= 1
+                history = list(history) + [
+                    {"role": "assistant", "content": accumulated_text},
+                    {"role": "user", "content": _CONTINUE_USER_PROMPT},
+                ]
         except Exception as exc:
             yield f"[{name} {self.label} API 错误: {exc}]\n\n"
 
@@ -578,9 +675,19 @@ class AnthropicMessagesAdapter(AgentAdapter):
         return _agent_api_base(agent, ANTHROPIC_API_BASE)
 
     def _payload(self, messages: list[Any], agent: Any, *, stream: bool) -> dict[str, Any]:
+        # Anthropic's API *requires* max_tokens (unlike OpenAI where it can be
+        # omitted). We still let operators tune via env / per-agent override,
+        # but fall back to a generous default that fits a full single-file
+        # HTML artifact. 8192 is the standard ceiling for Sonnet/Haiku
+        # without the extended-output beta header.
+        if stream:
+            configured = _agent_max_output_tokens(agent)
+            max_tokens = configured if configured is not None else 8192
+        else:
+            max_tokens = 4
         return {
             "model": _agent_model(agent, ANTHROPIC_MODEL),
-            "max_tokens": 2048 if stream else 4,
+            "max_tokens": max_tokens,
             "temperature": 0.7 if stream else 0,
             "system": _anthropic_system_prompt(messages, agent),
             "messages": _build_anthropic_messages(messages),
@@ -595,62 +702,91 @@ class AnthropicMessagesAdapter(AgentAdapter):
             return
 
         url = f"{self._api_base(agent).rstrip('/')}/v1/messages"
+        history: list[dict[str, Any]] = list(messages)
+        rounds_left = AGENTHUB_MAX_CONTINUATION_ROUNDS
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
-                async with client.stream("POST", url, headers=self._headers(api_key), json=self._payload(messages, agent, stream=True)) as response:
-                    if response.status_code >= 400:
-                        body = (await response.aread()).decode("utf-8", errors="replace")
-                        yield f"[{name} Anthropic API 错误: HTTP {response.status_code} {body}]\n\n"
-                        return
-                    # Anthropic extended thinking emits a separate content
-                    # block of type=thinking, streamed via `thinking_delta`
-                    # events. Track which kind of block is currently active so
-                    # we can bracket the reasoning with `<think>…</think>` and
-                    # let the rest of the pipeline treat it like any other
-                    # source of chain-of-thought.
-                    active_block_type: str | None = None
-                    in_think = False
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        data = line.removeprefix("data: ").strip()
-                        if not data or data == "[DONE]":
-                            continue
-                        event = json.loads(data)
-                        etype = event.get("type")
+                while True:
+                    async with client.stream(
+                        "POST",
+                        url,
+                        headers=self._headers(api_key),
+                        json=self._payload(history, agent, stream=True),
+                    ) as response:
+                        if response.status_code >= 400:
+                            body = (await response.aread()).decode("utf-8", errors="replace")
+                            yield f"[{name} Anthropic API 错误: HTTP {response.status_code} {body}]\n\n"
+                            return
+                        # Anthropic extended thinking emits a separate content
+                        # block of type=thinking, streamed via `thinking_delta`
+                        # events. Track which kind of block is currently
+                        # active so we can bracket the reasoning with
+                        # `<think>…</think>` and let the rest of the pipeline
+                        # treat it like any other source of chain-of-thought.
+                        active_block_type: str | None = None
+                        in_think = False
+                        accumulated_text = ""
+                        stop_reason: str | None = None
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data: "):
+                                continue
+                            data = line.removeprefix("data: ").strip()
+                            if not data or data == "[DONE]":
+                                continue
+                            event = json.loads(data)
+                            etype = event.get("type")
 
-                        if etype == "content_block_start":
-                            active_block_type = (event.get("content_block") or {}).get("type")
-                            if active_block_type == "thinking" and not in_think:
-                                yield "<think>"
-                                in_think = True
-                            elif active_block_type != "thinking" and in_think:
-                                yield "</think>"
-                                in_think = False
-                            continue
-
-                        if etype == "content_block_delta":
-                            delta = event.get("delta", {})
-                            dtype = delta.get("type")
-                            if dtype == "text_delta" and delta.get("text"):
-                                if in_think:
-                                    yield "</think>"
-                                    in_think = False
-                                yield str(delta["text"])
-                            elif dtype == "thinking_delta" and delta.get("thinking"):
-                                if not in_think:
+                            if etype == "content_block_start":
+                                active_block_type = (event.get("content_block") or {}).get("type")
+                                if active_block_type == "thinking" and not in_think:
                                     yield "<think>"
                                     in_think = True
-                                yield str(delta["thinking"])
-                            continue
+                                elif active_block_type != "thinking" and in_think:
+                                    yield "</think>"
+                                    in_think = False
+                                continue
 
-                        if etype == "content_block_stop" and in_think and active_block_type == "thinking":
+                            if etype == "content_block_delta":
+                                delta = event.get("delta", {})
+                                dtype = delta.get("type")
+                                if dtype == "text_delta" and delta.get("text"):
+                                    if in_think:
+                                        yield "</think>"
+                                        in_think = False
+                                    text = str(delta["text"])
+                                    accumulated_text += text
+                                    yield text
+                                elif dtype == "thinking_delta" and delta.get("thinking"):
+                                    if not in_think:
+                                        yield "<think>"
+                                        in_think = True
+                                    yield str(delta["thinking"])
+                                continue
+
+                            if etype == "content_block_stop" and in_think and active_block_type == "thinking":
+                                yield "</think>"
+                                in_think = False
+                                active_block_type = None
+                                continue
+
+                            if etype == "message_delta":
+                                reason = (event.get("delta") or {}).get("stop_reason")
+                                if reason:
+                                    stop_reason = reason
+                                continue
+                        if in_think:
                             yield "</think>"
-                            in_think = False
-                            active_block_type = None
-                            continue
-                    if in_think:
-                        yield "</think>"
+
+                    if stop_reason != "max_tokens" or not accumulated_text.strip():
+                        break
+                    if rounds_left <= 0:
+                        yield "\n\n[输出被截断：已达到最大续写轮次]"
+                        break
+                    rounds_left -= 1
+                    history = list(history) + [
+                        {"role": "assistant", "content": accumulated_text},
+                        {"role": "user", "content": _CONTINUE_USER_PROMPT},
+                    ]
         except Exception as exc:
             yield f"[{name} Anthropic API 错误: {exc}]\n\n"
 
