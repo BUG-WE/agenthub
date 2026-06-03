@@ -32,13 +32,20 @@ def build_task_graph_messages(
 ) -> list[dict[str, Any]]:
     lines = [
         "Compile the current user request into a TaskGraph. Do not assign agents.",
-        "Use the recent compacted conversation context to resolve references to prior work, artifacts, or outputs.",
+        "Use pinned long-term context anchors and recent compacted conversation context to resolve references to prior work, artifacts, or outputs.",
         "If the current request omits the subject, infer it from that context instead of inventing a new topic.",
         f"Current user request: {user_content or '(attachment)'}",
     ]
-    if recent_messages:
+    pinned_messages = [message for message in recent_messages if message.get("pinned")]
+    rolling_messages = [message for message in recent_messages if not message.get("pinned")]
+    if pinned_messages:
+        lines.append("Pinned long-term context anchors:")
+        for message in pinned_messages:
+            sender = message.get("sender") or message.get("role") or "unknown"
+            lines.append(f"- {sender}: {message['content']}")
+    if rolling_messages:
         lines.append("Recent compacted conversation context:")
-        for message in recent_messages:
+        for message in rolling_messages:
             sender = message.get("sender") or message.get("role") or "unknown"
             lines.append(f"- {sender}: {message['content']}")
     lines.append("Return only TaskGraph JSON.")

@@ -58,6 +58,9 @@ AGENT_OVERRIDES_KEY = "agent_overrides"
 _PM_CONTEXT_MESSAGE_LIMIT = 4
 _PM_CONTEXT_CHAR_LIMIT = 500
 _PM_CONTEXT_TOTAL_CHAR_LIMIT = 2400
+_PINNED_CONTEXT_MESSAGE_LIMIT = 12
+_PINNED_CONTEXT_CHAR_LIMIT = 900
+_PINNED_CONTEXT_TOTAL_CHAR_LIMIT = 6000
 _LEGACY_FALLBACK_MESSAGE_LIMIT = 4
 _LEGACY_FALLBACK_CHAR_LIMIT = 800
 _LEGACY_FALLBACK_TOTAL_CHAR_LIMIT = 3200
@@ -251,11 +254,55 @@ def _is_prompt_noise(content: str) -> bool:
     return False
 
 
+def _is_pinned_prompt_noise(content: str) -> bool:
+    stripped = str(content or "").strip()
+    if not stripped:
+        return True
+    lowered = stripped.lower()
+    if lowered.startswith("pm scheduler fallback:"):
+        return True
+    if "maximum context length" in lowered or "badrequesterror" in lowered:
+        return True
+    return False
+
+
 def _is_same_user_turn(message: dict[str, Any], user_content: str) -> bool:
     if message.get("role") != "user":
         return False
     normalized = str(user_content or "").strip()
     return bool(normalized) and str(message.get("content") or "").strip() == normalized
+
+
+def _message_context_key(message: dict[str, Any]) -> tuple[str, Any]:
+    stored = message.get("_context_key")
+    if isinstance(stored, tuple) and len(stored) == 2:
+        return stored
+    message_id = message.get("id")
+    if message_id is not None:
+        return ("id", message_id)
+    return (
+        "content",
+        message.get("role"),
+        message.get("sender"),
+        str(message.get("content") or ""),
+    )
+
+
+def _context_payload(message: dict[str, Any], content: str) -> dict[str, Any]:
+    payload = {
+        "role": message.get("role", "assistant"),
+        "content": content,
+        "sender": message.get("sender") or message.get("role") or "unknown",
+        "attachments": message.get("attachments") or [],
+        "kind": message.get("kind") or "message",
+        "pinned": bool(message.get("pinned")),
+        "_context_key": _message_context_key(message),
+    }
+    if message.get("id") is not None:
+        payload["id"] = message.get("id")
+    if message.get("pinned_at") is not None:
+        payload["pinned_at"] = message.get("pinned_at")
+    return payload
 
 
 def _compact_recent_messages(
@@ -266,12 +313,16 @@ def _compact_recent_messages(
     char_limit: int,
     total_char_limit: int,
     include_synthetic: bool = False,
+    exclude_keys: set[tuple[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     compacted: list[dict[str, Any]] = []
     total_chars = 0
+    excluded = exclude_keys or set()
     for message in reversed(history):
         if len(compacted) >= limit or total_chars >= total_char_limit:
             break
+        if _message_context_key(message) in excluded:
+            continue
         if message.get("role") == "system" or _is_same_user_turn(message, user_content):
             continue
         if not include_synthetic and str(message.get("kind") or "message") != "message":
@@ -283,16 +334,86 @@ def _compact_recent_messages(
         if not trimmed:
             continue
         total_chars += len(trimmed)
-        compacted.append(
-            {
-                "role": message.get("role", "assistant"),
-                "content": trimmed,
-                "sender": message.get("sender") or message.get("role") or "unknown",
-                "attachments": message.get("attachments") or [],
-                "kind": message.get("kind") or "message",
-            }
-        )
+        compacted.append(_context_payload(message, trimmed))
     return list(reversed(compacted))
+
+
+def _compact_pinned_messages(
+    history: list[dict[str, Any]],
+    user_content: str,
+) -> list[dict[str, Any]]:
+    compacted: list[dict[str, Any]] = []
+    total_chars = 0
+    for message in reversed(history):
+        if len(compacted) >= _PINNED_CONTEXT_MESSAGE_LIMIT or total_chars >= _PINNED_CONTEXT_TOTAL_CHAR_LIMIT:
+            break
+        if not message.get("pinned"):
+            continue
+        if message.get("role") == "system" or _is_same_user_turn(message, user_content):
+            continue
+        kind = str(message.get("kind") or "message")
+        if kind in {"task_plan", "fallback"}:
+            continue
+        content = str(message.get("content") or "")
+        if _is_pinned_prompt_noise(content):
+            continue
+        trimmed = _trim_prompt_text(
+            content,
+            min(_PINNED_CONTEXT_CHAR_LIMIT, max(0, _PINNED_CONTEXT_TOTAL_CHAR_LIMIT - total_chars)),
+        )
+        if not trimmed:
+            continue
+        total_chars += len(trimmed)
+        compacted.append(_context_payload(message, trimmed))
+    return list(reversed(compacted))
+
+
+def _combine_pinned_and_recent_context(
+    history: list[dict[str, Any]],
+    user_content: str,
+    *,
+    recent_limit: int,
+    recent_char_limit: int,
+    recent_total_char_limit: int,
+    include_synthetic_recent: bool = False,
+) -> list[dict[str, Any]]:
+    pinned = _compact_pinned_messages(history, user_content)
+    pinned_keys = {_message_context_key(message) for message in pinned}
+    recent = _compact_recent_messages(
+        history,
+        user_content,
+        limit=recent_limit,
+        char_limit=recent_char_limit,
+        total_char_limit=recent_total_char_limit,
+        include_synthetic=include_synthetic_recent,
+        exclude_keys=pinned_keys,
+    )
+    return [*pinned, *recent]
+
+
+def _format_context_lines(title: str, messages: list[dict[str, Any]]) -> str:
+    lines = [title]
+    for message in messages:
+        sender = str(message.get("sender") or message.get("role") or "unknown")
+        content = str(message.get("content") or "").strip()
+        if content:
+            lines.append(f"- {sender}: {content}")
+    return "\n".join(lines)
+
+
+def _pinned_context_prompt_message(history: list[dict[str, Any]], user_content: str) -> dict[str, Any] | None:
+    pinned = _compact_pinned_messages(history, user_content)
+    if not pinned:
+        return None
+    return {
+        "role": "user",
+        "content": _format_context_lines(
+            "[Pinned context]\nThese messages were manually pinned by the user as long-term context anchors.",
+            pinned,
+        ),
+        "sender": "AgentHub",
+        "kind": "pinned_context",
+    }
 
 
 def _is_simple_greeting(content: str) -> bool:
@@ -637,7 +758,14 @@ class AgentDispatcher:
             )
             return await self._run_group_flow_legacy(session, fallback_history, user_content, db_session)
 
-        await self.broadcast_note(session, db_session, build_plan_analysis_note(plan))
+        plan_note_content, plan_note_meta = build_plan_analysis_note(plan)
+        await self.broadcast_note(
+            session,
+            db_session,
+            plan_note_content,
+            subtype=plan_note_meta["subtype"],
+            meta=plan_note_meta,
+        )
 
         plan_payload = _plan_to_payload(plan)
         plan_message = await self.broadcast_synthetic(
@@ -661,7 +789,13 @@ class AgentDispatcher:
 
         if plan.strategy is Strategy.SINGLE:
             task = plan.tasks[0]
-            await self.broadcast_note(session, db_session, f"PM 决定：直接由 {task.assignee} 处理")
+            await self.broadcast_note(
+                session,
+                db_session,
+                f"PM 决定：直接由 {task.assignee} 处理",
+                subtype="decision",
+                meta={"task_id": task.id, "assignee": task.assignee},
+            )
             prompt = build_worker_prompt(task, plan.goal, {}, worker_context)
             await update_current_task_status(task, TaskStatus.RUNNING)
             try:
@@ -676,43 +810,60 @@ class AgentDispatcher:
             except Exception as exc:
                 message = str(exc)
                 await update_current_task_status(task, TaskStatus.FAILED, message)
-                await self.broadcast_note(session, db_session, f"Task {task.id} failed: {message}")
                 await self.broadcast_note(
                     session,
                     db_session,
-                    build_final_summary_note(
-                        plan,
-                        {
-                            task.id: TaskResult(
-                                task_id=task.id,
-                                assignee=task.assignee,
-                                status=TaskStatus.FAILED,
-                                content="",
-                                artifact=None,
-                                deployment=None,
-                                error=message,
-                            )
-                        },
-                    ),
+                    f"Task {task.id} failed: {message}",
+                    subtype="failure",
+                    meta={
+                        "task_id": task.id,
+                        "assignee": task.assignee,
+                        "status": "failed",
+                        "error": message,
+                    },
                 )
-                return
-            await update_current_task_status(task, TaskStatus.OK)
-            await self.broadcast_note(
-                session,
-                db_session,
-                build_final_summary_note(
+                summary_content, summary_meta = build_final_summary_note(
                     plan,
                     {
                         task.id: TaskResult(
                             task_id=task.id,
                             assignee=task.assignee,
-                            status=TaskStatus.OK,
-                            content=reply.content,
-                            artifact=reply.artifact,
-                            deployment=reply.deployment,
+                            status=TaskStatus.FAILED,
+                            content="",
+                            artifact=None,
+                            deployment=None,
+                            error=message,
                         )
                     },
-                ),
+                )
+                await self.broadcast_note(
+                    session,
+                    db_session,
+                    summary_content,
+                    subtype=summary_meta["subtype"],
+                    meta=summary_meta,
+                )
+                return
+            await update_current_task_status(task, TaskStatus.OK)
+            summary_content, summary_meta = build_final_summary_note(
+                plan,
+                {
+                    task.id: TaskResult(
+                        task_id=task.id,
+                        assignee=task.assignee,
+                        status=TaskStatus.OK,
+                        content=reply.content,
+                        artifact=reply.artifact,
+                        deployment=reply.deployment,
+                    )
+                },
+            )
+            await self.broadcast_note(
+                session,
+                db_session,
+                summary_content,
+                subtype=summary_meta["subtype"],
+                meta=summary_meta,
             )
             return
 
@@ -890,6 +1041,7 @@ class AgentDispatcher:
         content: str,
         kind: str,
         avatar: str | None = None,
+        meta: dict | None = None,
     ) -> ChatMessage:
         message = ChatMessage(
             session_id=session.id,
@@ -902,6 +1054,7 @@ class AgentDispatcher:
             artifact=None,
             deployment=None,
             reasoning=None,
+            meta=meta,
         )
         db_session.add(message)
         await self._touch_session(session, content)
@@ -909,7 +1062,28 @@ class AgentDispatcher:
         await self._broadcast(db_session, session.id, serialize_message(message))
         return message
 
-    async def broadcast_note(self, session: ChatSession, db_session: AsyncSession, content: str) -> ChatMessage:
+    async def broadcast_note(
+        self,
+        session: ChatSession,
+        db_session: AsyncSession,
+        content: str,
+        *,
+        subtype: str | None = None,
+        meta: dict | None = None,
+    ) -> ChatMessage:
+        # The frontend uses `meta.subtype` to choose between the PM plan
+        # card, summary card, and inline notice strip. Callers can keep the
+        # 1-arg form and get a plain-text bubble (legacy path) — only the
+        # PM scheduler upgrades to structured notes.
+        combined_meta: dict | None
+        if subtype is None and meta is None:
+            combined_meta = None
+        else:
+            combined_meta = {"kind": "pm_note"}
+            if subtype is not None:
+                combined_meta["subtype"] = subtype
+            if meta:
+                combined_meta.update(meta)
         return await self.broadcast_synthetic(
             session,
             db_session,
@@ -917,6 +1091,7 @@ class AgentDispatcher:
             content=content,
             kind="note",
             avatar=avatar_for_sender("AgentHub"),
+            meta=combined_meta,
         )
 
     async def _get_session(self, db_session: AsyncSession, session_id: int) -> ChatSession | None:
@@ -955,10 +1130,13 @@ class AgentDispatcher:
         result = await db_session.execute(stmt)
         return [
             {
+                "id": message.id,
                 "role": "user" if message.is_user else "assistant",
                 "content": content_with_artifact_context(message.content, message.artifact, message.deployment),
                 "sender": message.sender,
                 "kind": message.kind or "message",
+                "pinned": bool(message.pinned),
+                "pinned_at": message.pinned_at,
                 # Image/file descriptors flow through history so vision-capable
                 # adapters can turn them into multimodal content blocks.
                 "attachments": message.attachments or [],
@@ -994,12 +1172,12 @@ class AgentDispatcher:
         return profiles
 
     def _pm_recent_context(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
-        return _compact_recent_messages(
+        return _combine_pinned_and_recent_context(
             history,
             user_content,
-            limit=_PM_CONTEXT_MESSAGE_LIMIT,
-            char_limit=_PM_CONTEXT_CHAR_LIMIT,
-            total_char_limit=_PM_CONTEXT_TOTAL_CHAR_LIMIT,
+            recent_limit=_PM_CONTEXT_MESSAGE_LIMIT,
+            recent_char_limit=_PM_CONTEXT_CHAR_LIMIT,
+            recent_total_char_limit=_PM_CONTEXT_TOTAL_CHAR_LIMIT,
         )
 
     def _build_task_graph_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
@@ -1009,12 +1187,12 @@ class AgentDispatcher:
         )
 
     def _build_legacy_fallback_history(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
-        return _compact_recent_messages(
+        return _combine_pinned_and_recent_context(
             history,
             user_content,
-            limit=_LEGACY_FALLBACK_MESSAGE_LIMIT,
-            char_limit=_LEGACY_FALLBACK_CHAR_LIMIT,
-            total_char_limit=_LEGACY_FALLBACK_TOTAL_CHAR_LIMIT,
+            recent_limit=_LEGACY_FALLBACK_MESSAGE_LIMIT,
+            recent_char_limit=_LEGACY_FALLBACK_CHAR_LIMIT,
+            recent_total_char_limit=_LEGACY_FALLBACK_TOTAL_CHAR_LIMIT,
         )
 
     def _simple_single_plan(self, user_content: str, available_agents: set[str]) -> TaskPlan:
@@ -1267,6 +1445,11 @@ class AgentDispatcher:
 
     def _build_prompt_messages(self, history: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
         history = self._with_system_context(history)
+        if not any(message.get("kind") == "pinned_context" for message in history):
+            pinned_context = _pinned_context_prompt_message(history, user_content)
+            if pinned_context is not None:
+                insert_at = 1 if history and history[0].get("role") == "system" else 0
+                history = [*history[:insert_at], pinned_context, *history[insert_at:]]
         normalized = user_content.strip()
         if not normalized:
             return history

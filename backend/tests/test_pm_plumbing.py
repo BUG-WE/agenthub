@@ -49,6 +49,7 @@ def test_kind_migration(tmp_path, monkeypatch):
                 result = await conn.execute(text("PRAGMA table_info(messages)"))
                 columns = {row[1] for row in result}
             assert "kind" in columns
+            assert "meta" in columns
         finally:
             await test_engine.dispose()
 
@@ -69,6 +70,23 @@ def test_serialize_includes_kind():
     data = serialize_message(message)
 
     assert data["kind"] == "note"
+
+
+def test_serialize_includes_meta():
+    message = ChatMessage(
+        id=1,
+        session_id=1,
+        sender="AgentHub",
+        avatar="A",
+        content="PM summary",
+        kind="note",
+        meta={"kind": "pm_note", "subtype": "summary", "counts": {"ok": 1}},
+        is_user=False,
+    )
+
+    data = serialize_message(message)
+
+    assert data["meta"] == {"kind": "pm_note", "subtype": "summary", "counts": {"ok": 1}}
 
 
 def test_serialize_includes_task_id():
@@ -104,16 +122,29 @@ def test_broadcast_note_persists(tmp_path):
                 db_session.add(session)
                 await db_session.flush()
 
-                message = await dispatcher.broadcast_note(session, db_session, "PM decided")
+                message = await dispatcher.broadcast_note(
+                    session,
+                    db_session,
+                    "PM decided",
+                    subtype="decision",
+                    meta={"task_id": "t1", "assignee": "Qwen"},
+                )
                 await db_session.flush()
 
                 result = await db_session.execute(select(ChatMessage).where(ChatMessage.id == message.id))
                 persisted = result.scalar_one()
 
                 assert persisted.kind == "note"
+                assert persisted.meta == {
+                    "kind": "pm_note",
+                    "subtype": "decision",
+                    "task_id": "t1",
+                    "assignee": "Qwen",
+                }
                 assert manager.payloads[-1][0] == session.id
                 assert manager.payloads[-1][1]["kind"] == "note"
                 assert manager.payloads[-1][1]["content"] == "PM decided"
+                assert manager.payloads[-1][1]["meta"] == persisted.meta
         finally:
             await test_engine.dispose()
 

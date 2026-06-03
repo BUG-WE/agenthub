@@ -16,16 +16,41 @@ from .validator import validate_verdict
 ReviewCallback = Callable[[str, dict[str, TaskResult], int], Verdict | None | Awaitable[Verdict | None]]
 
 
-def build_plan_analysis_note(plan: TaskPlan) -> str:
-    """Build a user-facing PM note that explains the scheduling choice."""
+def build_plan_analysis_note(plan: TaskPlan) -> tuple[str, dict]:
+    """Build the opening PM note + structured meta for frontend consumers.
+
+    Returns ``(content, meta)``. ``content`` stays a readable fallback for
+    legacy consumers / tests / text exports; ``meta`` carries the same
+    information in a UI-friendly shape (subtype=plan_analysis). The chat
+    stream still renders this opening note as Markdown, while side panels
+    and future UI affordances can read the task rows from ``meta``.
+    """
     goal = _clip(plan.goal, 180)
+    tasks_meta = [
+        {
+            "id": task.id,
+            "assignee": task.assignee,
+            "title": _clip(task.title, 120),
+            "depends_on": list(task.depends_on or []),
+            "done_when": _clip(task.done_when, 200),
+        }
+        for task in plan.tasks
+    ]
+    meta = {
+        "subtype": "plan_analysis",
+        "goal": goal,
+        "tasks": tasks_meta,
+        "single": len(plan.tasks) == 1,
+    }
+
     if len(plan.tasks) == 1:
         task = plan.tasks[0]
-        return (
+        content = (
             f"PM 分析：目标是「{goal}」。这次不需要拆成多路任务，"
             f"直接由 {task.assignee} 处理「{_clip(task.title, 120)}」。"
             f"交付标准：{_clip(task.done_when, 160)}"
         )
+        return content, meta
 
     lines = [
         f"PM 分析：目标是「{goal}」。这次需要 {len(plan.tasks)} 个任务协作，我会按依赖关系推进："
@@ -33,14 +58,28 @@ def build_plan_analysis_note(plan: TaskPlan) -> str:
     for task in plan.tasks:
         dependency = f"；依赖 {', '.join(task.depends_on)}" if task.depends_on else ""
         lines.append(f"- {task.id} · {task.assignee}：{_clip(task.title, 120)}{dependency}")
-    return "\n".join(lines)
+    return "\n".join(lines), meta
 
 
-def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> str:
-    """Build the closing PM note from task statuses and concise outputs."""
+def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> tuple[str, dict]:
+    """Build the closing PM note + meta for the summary card.
+
+    Returns ``(content, meta)``. Meta carries the per-task status, brief,
+    and overall counts so the frontend can render a progress bar + a
+    color-coded result list. Content remains plain text for fallback.
+    """
     ordered_results = _ordered_results(plan, results)
+    goal = _clip(plan.goal, 180)
+
     if not ordered_results:
-        return f"PM 总结：目标「{_clip(plan.goal, 180)}」尚未产生任务结果。"
+        meta_empty = {
+            "subtype": "summary",
+            "goal": goal,
+            "counts": {"ok": 0, "failed": 0, "blocked": 0},
+            "items": [],
+            "headline": "尚未产生任务结果",
+        }
+        return f"PM 总结：目标「{goal}」尚未产生任务结果。", meta_empty
 
     counts = {"ok": 0, "failed": 0, "blocked": 0}
     for result in ordered_results:
@@ -52,17 +91,39 @@ def build_final_summary_note(plan: TaskPlan, results: dict[str, TaskResult]) -> 
         headline = "还有未完成项"
     else:
         headline = "已完成"
+
+    items_meta: list[dict] = []
     lines = [
         (
-            f"PM 总结：目标「{_clip(plan.goal, 180)}」{headline}。"
+            f"PM 总结：目标「{goal}」{headline}。"
             f"任务结果：完成 {counts['ok']} / 失败 {counts['failed']} / 受阻 {counts['blocked']}。"
         )
     ]
     for result in ordered_results:
         status = str(getattr(result.status, "value", result.status))
         label = _status_label(status)
-        lines.append(f"- {result.task_id} [{label}] {result.assignee}：{_result_brief(result)}")
-    return "\n".join(lines)
+        brief = _result_brief(result)
+        lines.append(f"- {result.task_id} [{label}] {result.assignee}：{brief}")
+        items_meta.append(
+            {
+                "id": result.task_id,
+                "assignee": result.assignee,
+                "status": status,
+                "brief": brief,
+                "error": result.error,
+                "has_artifact": bool(result.artifact),
+                "has_deployment": bool(result.deployment),
+            }
+        )
+
+    meta = {
+        "subtype": "summary",
+        "goal": goal,
+        "counts": counts,
+        "items": items_meta,
+        "headline": headline,
+    }
+    return "\n".join(lines), meta
 
 
 class PMScheduler:
@@ -105,7 +166,11 @@ class PMScheduler:
         while True:
             round_no += 1
             if round_no > self.max_rounds:
-                await self._note(f"Reached maximum PM rounds ({self.max_rounds}); submitting current results.")
+                await self._note(
+                    f"Reached maximum PM rounds ({self.max_rounds}); submitting current results.",
+                    subtype="cutoff",
+                    meta={"max_rounds": self.max_rounds},
+                )
                 break
 
             if hasattr(executor, "run_once_with_context"):
@@ -122,10 +187,18 @@ class PMScheduler:
                 validate_verdict(verdict, self.available_agents, existing_task_ids=set(all_results))
             except Exception:
                 break
-            await self._note(f"PM requested rework after round {round_no}: {len(verdict.tasks)} task(s).")
+            await self._note(
+                f"PM requested rework after round {round_no}: {len(verdict.tasks)} task(s).",
+                subtype="rework",
+                meta={
+                    "round_no": round_no,
+                    "task_ids": [t.id for t in verdict.tasks],
+                },
+            )
             pending = list(verdict.tasks)
 
-        await self._note(build_final_summary_note(plan, all_results))
+        summary_content, summary_meta = build_final_summary_note(plan, all_results)
+        await self._note(summary_content, subtype=summary_meta["subtype"], meta=summary_meta)
         return all_results
 
     async def _ask_pm_review(self, plan: TaskPlan, results: dict[str, TaskResult], round_no: int) -> Verdict | None:
@@ -156,9 +229,21 @@ class PMScheduler:
         except Exception:
             return None
 
-    async def _note(self, content: str) -> None:
+    async def _note(
+        self,
+        content: str,
+        *,
+        subtype: str | None = None,
+        meta: dict | None = None,
+    ) -> None:
         async with self.session_factory() as db_session:
-            await self.dispatcher.broadcast_note(self.session, db_session, content)
+            await self.dispatcher.broadcast_note(
+                self.session,
+                db_session,
+                content,
+                subtype=subtype,
+                meta=meta,
+            )
             await _finalize_session(db_session)
 
 
@@ -182,8 +267,20 @@ def build_review_prompt_messages(
 
     history_lines = []
     if history:
-        history_lines.append("Conversation history summary:")
-        for message in history[-12:]:
+        pinned_history = [message for message in history if message.get("pinned")]
+        rolling_history = [message for message in history if not message.get("pinned")]
+
+        if pinned_history:
+            history_lines.append("Pinned long-term context anchors:")
+        for message in pinned_history[-12:]:
+            sender = str(message.get("sender") or message.get("role") or "unknown")
+            content = str(message.get("content") or "").replace("\n", " ").strip()
+            if content:
+                history_lines.append(f"- {sender}: {content[:500]}")
+
+        if rolling_history:
+            history_lines.append("Recent conversation history summary:")
+        for message in rolling_history[-12:]:
             sender = str(message.get("sender") or message.get("role") or "unknown")
             content = str(message.get("content") or "").replace("\n", " ").strip()
             if content:
@@ -255,18 +352,26 @@ def _status_label(status: str) -> str:
 
 
 def _result_brief(result: TaskResult) -> str:
+    """One-line label for the summary card / fallback text.
+
+    Intentionally short — the worker's full output already appears in its
+    own agent bubble above the summary, so the card should only carry
+    quick-glance labels (artifact name, deployment status, error). Older
+    revisions dumped the first 180 chars of the body here, which produced
+    near-duplicate text right under the very bubble the user just read.
+    """
     if result.error:
         return _clip(f"错误：{result.error}", 180)
 
     parts: list[str] = []
-    body = " ".join(str(result.content or "").split())
-    if body:
-        parts.append(_clip(body, 180))
 
     artifact = result.artifact if isinstance(result.artifact, dict) else None
     if artifact:
-        title = artifact.get("title") or artifact.get("filename") or artifact.get("type") or "产物"
-        parts.append(f"产物：{_clip(str(title), 80)}")
+        if artifact.get("type") == "collection" and isinstance(artifact.get("items"), list):
+            parts.append(f"产物 ×{len(artifact['items'])}")
+        else:
+            title = artifact.get("title") or artifact.get("filename") or artifact.get("type") or "产物"
+            parts.append(f"产物：{_clip(str(title), 80)}")
 
     deployment = result.deployment if isinstance(result.deployment, dict) else None
     if deployment:
@@ -277,7 +382,13 @@ def _result_brief(result: TaskResult) -> str:
             deployment_text += f" {url}"
         parts.append(_clip(deployment_text, 120))
 
-    return "；".join(parts) if parts else "无文本产出"
+    if parts:
+        return "；".join(parts)
+
+    # Pure-text reply (no artifact, no deployment): just say "已交付"
+    # rather than echoing the body — full text is in the bubble above.
+    body = " ".join(str(result.content or "").split())
+    return "已交付" if body else "无输出"
 
 
 def _clip(value: str, limit: int) -> str:

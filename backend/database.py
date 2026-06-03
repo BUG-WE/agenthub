@@ -65,6 +65,8 @@ async def init_db() -> None:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN pinned BOOLEAN NOT NULL DEFAULT 0"))
             if message_columns and "pinned_at" not in message_columns:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN pinned_at DATETIME"))
+            if message_columns and "meta" not in message_columns:
+                await conn.execute(text("ALTER TABLE messages ADD COLUMN meta JSON"))
 
 
 async def close_db() -> None:

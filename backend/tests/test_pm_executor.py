@@ -2,7 +2,7 @@ import asyncio
 import time
 from dataclasses import dataclass
 
-from backend.services.pm.executor import TaskGraphExecutor, TaskResult, TaskStatus
+from backend.services.pm.executor import TaskGraphExecutor, TaskResult, TaskStatus, build_worker_prompt
 from backend.services.pm.schema import Task
 
 
@@ -74,8 +74,13 @@ class _Dispatcher:
         self.finished[model_name] = time.perf_counter()
         return _Reply(content=f"{model_name} output")
 
-    async def broadcast_note(self, session, db_session, content):
-        self.notes.append({"content": content, "db_session_id": getattr(db_session, "id", None)})
+    async def broadcast_note(self, session, db_session, content, *, subtype=None, meta=None):
+        self.notes.append({
+            "content": content,
+            "db_session_id": getattr(db_session, "id", None),
+            "subtype": subtype,
+            "meta": meta,
+        })
 
 
 def _task(task_id, assignee="Qwen", depends_on=None):
@@ -216,6 +221,35 @@ def test_worker_receives_compacted_context_without_sibling_tasks():
         assert "done t3" not in prompt_text
 
     _run(run())
+
+
+def test_worker_prompt_marks_pinned_context_separately():
+    prompt = build_worker_prompt(
+        _task("t1", "Qwen"),
+        "GLOBAL GOAL",
+        {},
+        [
+            {
+                "role": "assistant",
+                "content": "PINNED_MEMORY: product name is Atlas.",
+                "sender": "Qwen",
+                "pinned": True,
+            },
+            {
+                "role": "assistant",
+                "content": "recent clue",
+                "sender": "BugWe",
+            },
+        ],
+    )
+
+    text = "\n".join(message["content"] for message in prompt)
+    assert "[Relevant conversation context]" in text
+    assert "[Pinned context]" in text
+    assert "[Recent context]" in text
+    assert text.index("[Pinned context]") < text.index("[Recent context]")
+    assert "PINNED_MEMORY: product name is Atlas." in text
+    assert "recent clue" in text
 
 
 def test_dep_output_injected():

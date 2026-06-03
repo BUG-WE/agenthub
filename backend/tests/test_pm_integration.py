@@ -193,7 +193,11 @@ def test_single_emits_note_then_one_agent(monkeypatch):
             assert notes[0].startswith("PM 分析：")
             assert "Qwen" in notes[0]
             assert notes[-1].startswith("PM 总结：")
-            assert "worker done" in notes[-1]
+            # Summary no longer echoes the worker body — it now ships a short
+            # "已交付" marker plus the task status line. Worker text remains
+            # visible in its own bubble above.
+            assert "已交付" in notes[-1]
+            assert "worker done" not in notes[-1]
 
         await _with_db(scenario)
 
@@ -271,6 +275,60 @@ def test_pm_planning_context_is_compacted(monkeypatch):
             assert long_secret not in prompt_text
             assert "old error" not in prompt_text
             assert len(prompt_text) < 3500
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_pm_pinned_context_survives_recent_window(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            history = [
+                {
+                    "id": 1,
+                    "role": "assistant",
+                    "content": "PINNED_MEMORY: product name is Atlas and the target file is atlas.md",
+                    "sender": "Qwen",
+                    "kind": "message",
+                    "pinned": True,
+                },
+                {
+                    "id": 2,
+                    "role": "assistant",
+                    "content": "STALE_UNPINNED_MEMORY should not survive compaction",
+                    "sender": "BugWe",
+                    "kind": "message",
+                },
+                *[
+                    {
+                        "id": 10 + index,
+                        "role": "assistant",
+                        "content": f"recent clue {index}",
+                        "sender": "Qwen",
+                        "kind": "message",
+                    }
+                    for index in range(6)
+                ],
+            ]
+            dispatcher = _Dispatcher(replies=_compile_replies())
+
+            await dispatcher._run_group_flow(session, history, "Use the pinned project context", db_session)
+
+            planning_prompt = "\n".join(message["content"] for message in dispatcher.stream_calls[0]["history"])
+            worker_prompt = "\n".join(message["content"] for message in dispatcher.stream_calls[2]["history"])
+
+            assert "Pinned long-term context anchors:" in planning_prompt
+            assert "PINNED_MEMORY: product name is Atlas" in planning_prompt
+            assert "STALE_UNPINNED_MEMORY" not in planning_prompt
+            assert "recent clue 5" in planning_prompt
+
+            assert "[Pinned context]" in worker_prompt
+            assert "[Recent context]" in worker_prompt
+            assert "PINNED_MEMORY: product name is Atlas" in worker_prompt
+            assert "STALE_UNPINNED_MEMORY" not in worker_prompt
+            assert worker_prompt.count("PINNED_MEMORY") == 1
 
         await _with_db(scenario)
 

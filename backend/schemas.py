@@ -244,4 +244,5 @@ def serialize_message(message: Any) -> dict[str, Any]:
         "pinned": bool(getattr(message, "pinned", False)),
         "pinned_at": _isoformat(getattr(message, "pinned_at", None)),
         "created_at": _isoformat(getattr(message, "created_at", None)),
+        "meta": getattr(message, "meta", None),
     }

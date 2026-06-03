@@ -46,6 +46,13 @@ class ChatMessage(Base):
     task_status: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     artifact: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     deployment: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Structured payload for kind=note messages emitted by the PM scheduler.
+    # Carries `subtype` ("plan_analysis" | "summary" | "decision" | "failure"
+    # | "rework" | "cutoff") plus subtype-specific fields (goal / tasks /
+    # counts / items / round_no) so the frontend can render purpose-built
+    # PM cards instead of plain markdown bubbles. Nullable: regular agent
+    # messages and legacy notes leave it empty and fall back to text render.
+    meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reply_to_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reply_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)

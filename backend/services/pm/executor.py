@@ -65,7 +65,20 @@ def build_worker_prompt(
     ]
     if conversation_context:
         lines = ["[Relevant conversation context]"]
-        for message in conversation_context:
+        pinned = [message for message in conversation_context if message.get("pinned")]
+        rolling = [message for message in conversation_context if not message.get("pinned")]
+
+        if pinned:
+            lines.append("[Pinned context]")
+        for message in pinned:
+            sender = str(message.get("sender") or message.get("role") or "unknown")
+            content = str(message.get("content") or "").strip()
+            if content:
+                lines.append(f"- {sender}: {content}")
+
+        if rolling:
+            lines.append("[Recent context]")
+        for message in rolling:
             sender = str(message.get("sender") or message.get("role") or "unknown")
             content = str(message.get("content") or "").strip()
             if content:
@@ -174,7 +187,8 @@ class TaskGraphExecutor:
             if previous_results[dep_id].status in {TaskStatus.FAILED, TaskStatus.BLOCKED}
         ]
         if blocking:
-            blocked_by = ", ".join(result.task_id for result in blocking)
+            blocked_ids = [result.task_id for result in blocking]
+            blocked_by = ", ".join(blocked_ids)
             error = f"Blocked by failed dependencies: {blocked_by}"
             await self._emit_status(task, TaskStatus.BLOCKED, error)
             result = TaskResult(
@@ -191,6 +205,13 @@ class TaskGraphExecutor:
                     self.session,
                     branch_db,
                     f"Task {task.id} blocked because dependencies failed: {blocked_by}",
+                    subtype="failure",
+                    meta={
+                        "task_id": task.id,
+                        "assignee": task.assignee,
+                        "status": "blocked",
+                        "blocked_by": blocked_ids,
+                    },
                 )
                 await _finalize_session(branch_db)
             return result
@@ -225,6 +246,13 @@ class TaskGraphExecutor:
                     self.session,
                     branch_db,
                     f"Task {task.id} failed: {message}",
+                    subtype="failure",
+                    meta={
+                        "task_id": task.id,
+                        "assignee": task.assignee,
+                        "status": "failed",
+                        "error": message,
+                    },
                 )
                 await _finalize_session(branch_db)
             await self._emit_status(task, TaskStatus.FAILED, message)

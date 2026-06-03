@@ -44,14 +44,18 @@ class _Dispatcher:
         self.verdicts = list(verdicts or ['{"verdict":"done"}'])
         self.review_calls = []
         self.notes = []
+        self.note_subtypes = []
+        self.note_metas = []
 
     async def _collect_agent_reply(self, *, model_name, history, user_content, db_session, agent_override=None):
         self.review_calls.append({"model_name": model_name, "history": history, "agent_override": agent_override})
         content = self.verdicts.pop(0) if self.verdicts else '{"verdict":"done"}'
         return _Reply(content=content)
 
-    async def broadcast_note(self, session, db_session, content):
+    async def broadcast_note(self, session, db_session, content, *, subtype=None, meta=None):
         self.notes.append(content)
+        self.note_subtypes.append(subtype)
+        self.note_metas.append(meta)
 
 
 class _Executor:
@@ -128,7 +132,7 @@ def test_done_stops():
 def test_plan_analysis_note_explains_plan_shape():
     plan = _plan([_task("t1", assignee="Qwen"), _task("t2", assignee="BugWe", depends_on=["t1"])])
 
-    note = build_plan_analysis_note(plan)
+    note, meta = build_plan_analysis_note(plan)
 
     assert note.startswith("PM 分析：")
     assert "2 个任务协作" in note
@@ -136,10 +140,16 @@ def test_plan_analysis_note_explains_plan_shape():
     assert "t2 · BugWe" in note
     assert "依赖 t1" in note
 
+    assert meta["subtype"] == "plan_analysis"
+    assert meta["single"] is False
+    assert [t["id"] for t in meta["tasks"]] == ["t1", "t2"]
+    assert meta["tasks"][0]["assignee"] == "Qwen"
+    assert meta["tasks"][1]["depends_on"] == ["t1"]
+
 
 def test_final_summary_note_reports_statuses_and_outputs():
     plan = _plan([_task("t1", assignee="Qwen"), _task("t2", assignee="BugWe", depends_on=["t1"])])
-    note = build_final_summary_note(
+    note, meta = build_final_summary_note(
         plan,
         {
             "t1": _result("t1", "Qwen", status=TaskStatus.OK, content="draft is ready"),
@@ -150,9 +160,25 @@ def test_final_summary_note_reports_statuses_and_outputs():
     assert note.startswith("PM 总结：")
     assert "完成 1 / 失败 1 / 受阻 0" in note
     assert "t1 [完成] Qwen" in note
-    assert "draft is ready" in note
+    # Summary deliberately does NOT echo the worker body — the agent
+    # bubble above already shows the full text. Brief is a short label.
+    assert "draft is ready" not in note
+    assert "已交付" in note
     assert "t2 [失败] BugWe" in note
     assert "boom" in note
+
+    assert meta["subtype"] == "summary"
+    assert meta["counts"] == {"ok": 1, "failed": 1, "blocked": 0}
+    assert meta["headline"] == "还有未完成项"
+    statuses = {item["id"]: item["status"] for item in meta["items"]}
+    assert statuses == {"t1": "ok", "t2": "failed"}
+    errors = {item["id"]: item["error"] for item in meta["items"]}
+    assert errors["t2"] == "boom"
+    briefs = {item["id"]: item["brief"] for item in meta["items"]}
+    # Successful pure-text task → short marker, not the worker body.
+    assert briefs["t1"] == "已交付"
+    # Failed task → carries the error string.
+    assert "boom" in briefs["t2"]
 
 
 def test_rework_adds_round():
@@ -220,6 +246,35 @@ def test_review_sees_status():
     assert "t1 [ok]" in text
     assert "t2 [failed]" in text
     assert "t3 [blocked]" in text
+
+
+def test_review_marks_pinned_context_separately():
+    messages = build_review_prompt_messages(
+        _plan([_task("t1")]),
+        {"t1": _result("t1", status=TaskStatus.OK)},
+        1,
+        [
+            {
+                "role": "assistant",
+                "sender": "Qwen",
+                "content": "PINNED_MEMORY: product name is Atlas.",
+                "pinned": True,
+            },
+            {
+                "role": "assistant",
+                "sender": "BugWe",
+                "content": "recent implementation note",
+            },
+        ],
+        {"Qwen", "BugWe"},
+    )
+
+    text = messages[1]["content"]
+    assert "Pinned long-term context anchors:" in text
+    assert "Recent conversation history summary:" in text
+    assert text.index("Pinned long-term context anchors:") < text.index("Recent conversation history summary:")
+    assert "PINNED_MEMORY: product name is Atlas." in text
+    assert "recent implementation note" in text
 
 
 def test_max_rounds_guard():
