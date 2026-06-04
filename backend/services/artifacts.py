@@ -249,6 +249,7 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
                     "filename": _filename_from_diff(diff_text),
                     "language": "diff",
                     "code": diff_text,
+                    **_diff_line_stats(diff_text),
                 }
             )
             consumed.append(span)
@@ -447,6 +448,9 @@ def _iter_stream_fences(content: str) -> list[tuple[int, int, str, str, bool]]:
 
 def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] | None:
     language = _language_from_header(header)
+    if language == "agenthub-tool-call":
+        return _tool_call_hint_from_json_text(body)
+
     if language in {"agenthub-artifact", "agenthub"}:
         payload = _load_json_payload(body)
         items, _deployments = _artifacts_from_payload(payload) if payload is not None else ([], [])
@@ -497,6 +501,119 @@ def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] |
             }
 
     return None
+
+
+def _tool_call_hint_from_json_text(body: str) -> dict[str, Any] | None:
+    text = body or ""
+    if not text.strip():
+        return {"type": "artifact", "title": "", "filename": "", "additions": 0, "deletions": 0}
+
+    payload = _load_json_payload(text)
+    if isinstance(payload, list):
+        candidate = next((item for item in payload if isinstance(item, dict)), None)
+    elif isinstance(payload, dict) and isinstance(payload.get("tools"), list):
+        candidate = next((item for item in payload["tools"] if isinstance(item, dict)), None)
+    elif isinstance(payload, dict):
+        candidate = payload
+    else:
+        candidate = None
+
+    if isinstance(candidate, dict):
+        tool_name = str(candidate.get("tool") or candidate.get("name") or "").strip()
+        args = candidate.get("arguments") or candidate.get("args") or {}
+        if isinstance(args, dict):
+            return _tool_arguments_hint(tool_name, args)
+
+    return _partial_tool_call_hint_from_json_text(text)
+
+
+def _tool_arguments_hint(tool_name: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    name = tool_name.strip()
+    artifact_type = str(args.get("type") or args.get("kind") or "").strip().lower()
+    if artifact_type in {"preview", "web", "webpage", "website"}:
+        artifact_type = "html"
+    elif artifact_type in {"artifact", "snippet"}:
+        artifact_type = "code"
+    filename = str(args.get("filename") or args.get("target_filename") or args.get("file") or args.get("path") or "").strip()
+    title = str(args.get("title") or "").strip()
+    language = str(args.get("language") or args.get("lang") or "").strip().lower()
+    code = _first_text_value(args, "code", "content", "html", "diff", "body", "text")
+
+    inferred = _infer_type_from_filename(filename)
+    if not artifact_type:
+        if name in {"webpage.generate_or_repair_html"} or language in {"html", "htm"}:
+            artifact_type = "html"
+        elif name in {"code.diff_analyze", "code.diff_apply_to_artifact"}:
+            artifact_type = "diff"
+        elif inferred:
+            artifact_type = inferred
+        elif language:
+            artifact_type = "code"
+        else:
+            artifact_type = "artifact"
+
+    if inferred == "html" or _looks_like_html(code):
+        artifact_type = "html"
+    elif inferred == "diff":
+        artifact_type = "diff"
+
+    stats = _diff_line_stats(code or "") if artifact_type == "diff" else _created_line_stats(code or "")
+    return {
+        "type": artifact_type,
+        "title": title,
+        "filename": filename,
+        "action": "正在修改" if name in {"artifact.write", "code.diff_apply_to_artifact"} or artifact_type == "diff" else "正在创建",
+        **stats,
+    }
+
+
+def _partial_tool_call_hint_from_json_text(text: str) -> dict[str, Any] | None:
+    filename = _json_string_field(text, "filename") or _json_string_field(text, "target_filename") or _json_string_field(text, "file") or ""
+    tool_name = _json_string_field(text, "tool") or _json_string_field(text, "name") or ""
+    artifact_type = _json_string_field(text, "type") or _json_string_field(text, "kind") or ""
+    if artifact_type in {"preview", "web", "webpage", "website"}:
+        artifact_type = "html"
+    elif artifact_type in {"artifact", "snippet"}:
+        artifact_type = "code"
+    code = (
+        _json_string_field(text, "code")
+        or _json_string_field(text, "content")
+        or _json_string_field(text, "html")
+        or _json_string_field(text, "diff")
+        or _json_string_field(text, "body")
+        or ""
+    )
+    inferred = _infer_type_from_filename(filename)
+    if not artifact_type:
+        if inferred:
+            artifact_type = inferred
+        elif tool_name == "webpage.generate_or_repair_html":
+            artifact_type = "html"
+        elif tool_name in {"code.diff_analyze", "code.diff_apply_to_artifact"}:
+            artifact_type = "diff"
+        else:
+            artifact_type = "artifact"
+    if inferred == "html" or _looks_like_html(code):
+        artifact_type = "html"
+    stats = _diff_line_stats(code) if artifact_type == "diff" else _created_line_stats(code)
+    return {
+        "type": artifact_type,
+        "title": _json_string_field(text, "title") or "",
+        "filename": filename,
+        "action": "正在修改" if tool_name in {"artifact.write", "code.diff_apply_to_artifact"} or artifact_type == "diff" else "正在创建",
+        **stats,
+    }
+
+
+def _first_text_value(mapping: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = mapping.get(key)
+        if value is None:
+            continue
+        text = str(value)
+        if text.strip():
+            return text
+    return ""
 
 
 def _partial_artifact_hint_from_json_text(body: str) -> dict[str, Any] | None:
@@ -639,6 +756,7 @@ def _artifacts_from_fence(header: str, body: str) -> tuple[list[dict[str, Any]],
                 "filename": _header_value(header, "filename") or _header_value(header, "file") or _filename_from_diff(body),
                 "language": "diff",
                 "code": body,
+                **_diff_line_stats(body),
             }
         ], []
 
@@ -652,6 +770,7 @@ def _artifacts_from_fence(header: str, body: str) -> tuple[list[dict[str, Any]],
                 "filename": filename,
                 "language": "html",
                 "code": body,
+                **_created_line_stats(body),
             }
         ], []
 
@@ -667,6 +786,7 @@ def _artifacts_from_fence(header: str, body: str) -> tuple[list[dict[str, Any]],
                 "filename": filename or "",
                 "language": language,
                 "code": body,
+                **_created_line_stats(body),
             }
         ], []
 
@@ -804,6 +924,21 @@ def _normalize_artifact(value: Any) -> dict[str, Any] | None:
         artifact["code"] = code
     else:
         artifact["code"] = code
+
+    stats = _diff_line_stats(code) if artifact_type == "diff" else _created_line_stats(code)
+    supplied_stats = value.get("stats")
+    if isinstance(supplied_stats, dict):
+        if "additions" in supplied_stats:
+            stats["additions"] = _safe_int(supplied_stats.get("additions"))
+        if "deletions" in supplied_stats:
+            stats["deletions"] = _safe_int(supplied_stats.get("deletions"))
+    if "additions" in value:
+        stats["additions"] = _safe_int(value.get("additions"))
+    if "deletions" in value:
+        stats["deletions"] = _safe_int(value.get("deletions"))
+    artifact.update(stats)
+    if value.get("changeType") or value.get("change_type"):
+        artifact["changeType"] = str(value.get("changeType") or value.get("change_type"))
 
     return artifact
 

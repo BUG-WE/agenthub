@@ -103,6 +103,20 @@ class ArtifactStreamTests(unittest.TestCase):
         self.assertEqual(streamed.task_status["additions"], 3)
         self.assertEqual(streamed.task_status["deletions"], 0)
 
+    def test_partial_tool_call_fence_reports_artifact_progress(self):
+        streamed = stream_agent_output(
+            "```agenthub-tool-call\n"
+            '{"tool":"artifact.write","arguments":{"type":"code","filename":"calculator.html","content":"<!doctype html>\\n<html>\\n<body>'
+        )
+
+        self.assertEqual(streamed.content, "")
+        self.assertEqual(streamed.task_status["kind"], "artifact_generation")
+        self.assertEqual(streamed.task_status["artifactType"], "html")
+        self.assertEqual(streamed.task_status["filename"], "calculator.html")
+        self.assertEqual(streamed.task_status["action"], "正在修改")
+        self.assertEqual(streamed.task_status["additions"], 3)
+        self.assertEqual(streamed.task_status["deletions"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
