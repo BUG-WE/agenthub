@@ -88,6 +88,9 @@ def build_final_summary_note(
             "duration_ms": duration_ms,
             "artifact_count": 0,
             "deployment_count": 0,
+            "artifact_additions": 0,
+            "artifact_deletions": 0,
+            "artifacts": [],
             "headline": "尚未产生任务结果",
         }
         return f"PM 总结：目标「{goal}」尚未产生任务结果。", meta_empty
@@ -107,7 +110,10 @@ def build_final_summary_note(
     finished_tasks = counts["ok"] + counts["failed"] + counts["blocked"]
     pending_count = max(total_tasks - finished_tasks, 0)
     completion_rate = round((counts["ok"] / total_tasks) * 100) if total_tasks else 0
-    artifact_count = sum(1 for result in ordered_results if result.artifact)
+    artifact_changes = _collect_artifact_changes(ordered_results)
+    artifact_count = len(artifact_changes)
+    artifact_additions = sum(item["additions"] for item in artifact_changes)
+    artifact_deletions = sum(item["deletions"] for item in artifact_changes)
     deployment_count = sum(1 for result in ordered_results if result.deployment)
 
     lines = [
@@ -127,6 +133,9 @@ def build_final_summary_note(
         "duration_ms": duration_ms,
         "artifact_count": artifact_count,
         "deployment_count": deployment_count,
+        "artifact_additions": artifact_additions,
+        "artifact_deletions": artifact_deletions,
+        "artifacts": artifact_changes,
         "headline": headline,
     }
     return "\n".join(lines), meta
@@ -348,6 +357,104 @@ def _ordered_results(plan: TaskPlan, results: dict[str, TaskResult]) -> list[Tas
         if task_id not in seen:
             ordered.append(result)
     return ordered
+
+
+def _collect_artifact_changes(results: list[TaskResult]) -> list[dict[str, Any]]:
+    changes: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for result in results:
+        for artifact in _artifact_items(result.artifact):
+            body = _artifact_body(artifact)
+            stats = _artifact_stats(artifact, body)
+            filename = _artifact_filename(artifact, len(changes) + 1)
+            item_id = str(artifact.get("id") or f"{result.task_id}:{filename}:{len(changes)}")
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            changes.append(
+                {
+                    "id": item_id,
+                    "task_id": result.task_id,
+                    "assignee": result.assignee,
+                    "status": str(getattr(result.status, "value", result.status)),
+                    "type": str(artifact.get("type") or "file"),
+                    "title": _clip(str(artifact.get("title") or filename), 120),
+                    "filename": filename,
+                    "language": str(artifact.get("language") or ""),
+                    "mimeType": artifact.get("mimeType"),
+                    "change_type": str(artifact.get("changeType") or artifact.get("change_type") or _default_change_type(artifact)),
+                    "additions": stats["additions"],
+                    "deletions": stats["deletions"],
+                    "content": body,
+                    "code": body,
+                    "size_bytes": _optional_int(artifact.get("sizeBytes") or artifact.get("size_bytes")),
+                }
+            )
+    return changes
+
+
+def _artifact_items(container: Any) -> list[dict[str, Any]]:
+    if not isinstance(container, dict):
+        return []
+    if container.get("type") == "collection" and isinstance(container.get("items"), list):
+        return [item for item in container["items"] if isinstance(item, dict)]
+    return [container]
+
+
+def _artifact_body(artifact: dict[str, Any]) -> str:
+    return str(artifact.get("code") if artifact.get("code") is not None else artifact.get("content") or "")
+
+
+def _artifact_filename(artifact: dict[str, Any], index: int) -> str:
+    filename = str(artifact.get("filename") or artifact.get("path") or "").strip()
+    if filename:
+        return filename
+    artifact_type = str(artifact.get("type") or "file").strip().lower()
+    extension = {"code": "txt", "diff": "diff", "html": "html"}.get(artifact_type, "file")
+    return f"artifact-{index}.{extension}"
+
+
+def _artifact_stats(artifact: dict[str, Any], body: str) -> dict[str, int]:
+    additions = _optional_int(artifact.get("additions"))
+    deletions = _optional_int(artifact.get("deletions"))
+    stats = artifact.get("stats")
+    if isinstance(stats, dict):
+        additions = additions if additions is not None else _optional_int(stats.get("additions"))
+        deletions = deletions if deletions is not None else _optional_int(stats.get("deletions"))
+    if additions is not None or deletions is not None:
+        return {"additions": max(additions or 0, 0), "deletions": max(deletions or 0, 0)}
+
+    if str(artifact.get("type") or "").lower() == "diff":
+        return _diff_line_stats(body)
+    if str(artifact.get("encoding") or "").lower() == "base64":
+        return {"additions": 0, "deletions": 0}
+    return {"additions": len((body or "").splitlines()), "deletions": 0}
+
+
+def _diff_line_stats(diff_text: str) -> dict[str, int]:
+    additions = 0
+    deletions = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
+    return {"additions": additions, "deletions": deletions}
+
+
+def _default_change_type(artifact: dict[str, Any]) -> str:
+    return "modified" if str(artifact.get("type") or "").lower() == "diff" else "created"
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _status_label(status: str) -> str:

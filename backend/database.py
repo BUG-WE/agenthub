@@ -67,6 +67,13 @@ async def init_db() -> None:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN pinned_at DATETIME"))
             if message_columns and "meta" not in message_columns:
                 await conn.execute(text("ALTER TABLE messages ADD COLUMN meta JSON"))
+            existing_tool_calls = await conn.execute(text("PRAGMA table_info(tool_calls)"))
+            tool_call_columns = {row[1] for row in existing_tool_calls}
+            if tool_call_columns:
+                if "task_id" not in tool_call_columns:
+                    await conn.execute(text("ALTER TABLE tool_calls ADD COLUMN task_id VARCHAR(64)"))
+                if "completed_at" not in tool_call_columns:
+                    await conn.execute(text("ALTER TABLE tool_calls ADD COLUMN completed_at DATETIME"))
 
 
 async def close_db() -> None:

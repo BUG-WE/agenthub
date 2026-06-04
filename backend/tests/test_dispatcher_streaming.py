@@ -98,3 +98,58 @@ def test_stream_agent_reply_checkpoints_long_stream(monkeypatch):
         assert [payload["streaming"] for payload in manager.payloads] == [True, True, True, False]
 
     _run(run())
+
+
+def test_stream_agent_reply_marks_provider_error_as_failed(monkeypatch):
+    async def run():
+        async def fake_stream(_messages, _agent):
+            yield "[qwen3,6 OpenAI-compatible API 错误: Error code: 400 - BadRequestError]"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="qwen3,6",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "qwen3,6", "avatar": "Q", "provider": "openai_compatible"},
+        )
+
+        assert state.failed is True
+        assert "BadRequestError" in state.error
+        assert manager.payloads[-1]["task_status"]["kind"] == "agent_error"
+        assert manager.payloads[-1]["task_status"]["steps"][0]["status"] == "failed"
+
+    _run(run())
+
+
+def test_openai_compatible_agents_do_not_receive_native_tools_by_default(monkeypatch):
+    async def run():
+        seen_agent = {}
+
+        async def fake_stream(_messages, agent):
+            seen_agent.update(agent)
+            yield "hello"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        monkeypatch.setattr(dispatcher_module, "_OPENAI_COMPAT_NATIVE_TOOLS", False)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="qwen3,6",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "qwen3,6", "avatar": "Q", "provider": "openai_compatible"},
+        )
+
+        assert "tools" not in seen_agent
+
+    _run(run())

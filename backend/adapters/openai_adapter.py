@@ -87,6 +87,13 @@ class AdapterTestResult:
     message: str
 
 
+@dataclass(slots=True)
+class ToolCallDelta:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
 class AgentAdapter(ABC):
     provider: str
     label: str
@@ -127,6 +134,19 @@ def _agent_api_key(agent: Any, default: str = "") -> str:
 def _agent_guided_json(agent: Any) -> dict[str, Any] | None:
     value = _attr(agent, "guided_json", None) or _attr(agent, "guidedJson", None)
     return value if isinstance(value, dict) else None
+
+
+def _agent_tools(agent: Any) -> list[dict[str, Any]]:
+    value = _attr(agent, "tools", None)
+    return value if isinstance(value, list) else []
+
+
+def _tool_name_from_provider(name: str) -> str:
+    return str(name or "").replace("__", ".")
+
+
+def _tool_name_for_provider(name: str) -> str:
+    return str(name or "").replace(".", "__")
 
 
 def _agent_max_output_tokens(agent: Any) -> int | None:
@@ -571,6 +591,10 @@ class OpenAICompatibleAdapter(AgentAdapter):
                     kwargs["max_tokens"] = max_output_tokens
                 if guided_json and self.provider == "vllm":
                     kwargs["extra_body"] = {"guided_json": guided_json}
+                tools = _agent_tools(agent)
+                if tools and not guided_json:
+                    kwargs["tools"] = tools
+                    kwargs["tool_choice"] = "auto"
 
                 response = await client.chat.completions.create(**kwargs)
                 # Track think-open state so we can bracket DeepSeek R1 / vLLM
@@ -583,6 +607,7 @@ class OpenAICompatibleAdapter(AgentAdapter):
                 in_think = False
                 accumulated_text = ""
                 finish_reason: str | None = None
+                tool_call_chunks: dict[int, dict[str, Any]] = {}
                 async for chunk in response:
                     if not chunk.choices:
                         continue
@@ -592,6 +617,17 @@ class OpenAICompatibleAdapter(AgentAdapter):
                         finish_reason = choice.finish_reason
                     reasoning_part = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                     text_part = delta.content
+                    for item in getattr(delta, "tool_calls", None) or []:
+                        index = int(getattr(item, "index", 0) or 0)
+                        bucket = tool_call_chunks.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                        if getattr(item, "id", None):
+                            bucket["id"] = str(item.id)
+                        function = getattr(item, "function", None)
+                        if function is not None:
+                            if getattr(function, "name", None):
+                                bucket["name"] += str(function.name)
+                            if getattr(function, "arguments", None):
+                                bucket["arguments"] += str(function.arguments)
 
                     if reasoning_part:
                         if not in_think:
@@ -606,6 +642,25 @@ class OpenAICompatibleAdapter(AgentAdapter):
                         yield text_part
                 if in_think:
                     yield "</think>"
+
+                if finish_reason == "tool_calls" and tool_call_chunks:
+                    calls: list[ToolCallDelta] = []
+                    for index in sorted(tool_call_chunks):
+                        item = tool_call_chunks[index]
+                        raw_arguments = str(item.get("arguments") or "{}")
+                        try:
+                            arguments = json.loads(raw_arguments) if raw_arguments.strip() else {}
+                        except json.JSONDecodeError:
+                            arguments = {"_raw": raw_arguments}
+                        calls.append(
+                            ToolCallDelta(
+                                id=str(item.get("id") or f"tool-call-{index}"),
+                                name=_tool_name_from_provider(str(item.get("name") or "")),
+                                arguments=arguments,
+                            )
+                        )
+                    yield {"type": "tool_calls", "calls": calls}
+                    break
 
                 # Only continue when the cut-off was a token-budget truncation
                 # *and* the model actually produced visible content this round

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, replace
@@ -11,10 +12,11 @@ from typing import Any, Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..adapters.openai_adapter import ToolCallDelta
 from ..adapters.openai_adapter import call_llm_stream, call_llm_stream_for_agent
 from ..agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent, list_group_agents
 from ..database import AsyncSessionLocal
-from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
+from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent, ToolCall
 from ..schemas import avatar_for_sender, serialize_message
 from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
 from .pm.compat import parse_plan_json, parse_task_graph_json
@@ -26,6 +28,7 @@ from .pm.scheduler import PMScheduler, build_final_summary_note, build_plan_anal
 from .pm.schema import Strategy, Task, TaskGraph, TaskPlan
 from .pm.validator import ValidationError as PMValidationError
 from .pm.validator import validate_plan, validate_task_graph
+from .tools import ToolContext, ToolError, ToolExecutor, ToolInvocation, ToolResult, build_default_registry
 
 
 class BroadcastManager(Protocol):
@@ -67,6 +70,56 @@ _LEGACY_FALLBACK_CHAR_LIMIT = 800
 _LEGACY_FALLBACK_TOTAL_CHAR_LIMIT = 3200
 _STREAM_DB_CHECKPOINT_SECONDS = 0.4
 _STREAM_DB_CHECKPOINT_CHARS = 512
+_TOOL_MAX_ROUNDS = 3
+_TOOL_MAX_CALLS_PER_MESSAGE = 6
+_OPENAI_COMPAT_NATIVE_TOOLS = os.getenv("AGENTHUB_ENABLE_OPENAI_COMPAT_TOOLS", "false").lower() in ("1", "true", "yes")
+_TOOL_FENCE_RE = re.compile(r"```agenthub-tool-call\s*\n(?P<body>.*?)```", re.DOTALL | re.IGNORECASE)
+_PROVIDER_ERROR_MARKERS = (
+    " API 错误:",
+    " API 閿欒:",
+    " 配置错误",
+    " 閰嶇疆閿欒",
+    " CLI 错误:",
+    " CLI 閿欒:",
+    "未安装",
+    "鏈畨瑁",
+    "未配置",
+    "鏈厤缃",
+    "BadRequestError",
+    "Error code:",
+)
+_TOOL_SYSTEM_PROMPT = """AgentHub tool protocol.
+
+You may call tools when they help produce or inspect AgentHub session artifacts.
+Preferred path for providers that support native tool calling: use the supplied function tools.
+Fallback path for providers without native tools: emit one fenced block and stop:
+
+```agenthub-tool-call
+{"tool":"artifact.read","arguments":{"latest":true}}
+```
+
+Create a new Python artifact with artifact.write:
+
+```agenthub-tool-call
+{"tool":"artifact.write","arguments":{"type":"code","filename":"calculator.py","language":"python","content":"def add(a, b):\n    return a + b\n"}}
+```
+
+Available V1 tool names:
+- artifact.read
+- artifact.write
+- code.diff_analyze
+- code.diff_apply_to_artifact
+- webpage.generate_or_repair_html
+- document.create_docx
+- presentation.create_pptx
+- session.search
+
+Use tools only for session-scoped code, webpage, document, presentation, diff, artifact, or message-search work.
+V1 tools cannot access local repository files, shell, network, or destructive operations.
+For creating or replacing an artifact, use artifact.write exactly. Do not use artifact.create.
+When reading or modifying an existing artifact, prefer its exact artifact_id from prior tool results or artifact context. Use filename only as a human-readable fallback.
+Use code.diff_apply_to_artifact only when the user supplied a real unified diff (`---`, `+++`, `@@`) and there is an existing base artifact or base_text to patch. Do not use it to create a new file.
+After a tool result is returned, continue with a concise user-facing answer and reference any generated artifact."""
 _SIMPLE_GREETING_RE = re.compile(
     r"^\s*(\u4f60\u597d|\u60a8\u597d|\u55e8|\u54c8\u55bd|\u54c8\u5570|\u65e9\u4e0a\u597d|\u4e0b\u5348\u597d|\u665a\u4e0a\u597d|\u5728\u5417|hi|hello|hey|yo)[\s,\u3002\uff0c.!?\uff01\uff1f~\uff5e]*$",
     re.IGNORECASE,
@@ -553,11 +606,26 @@ class _StreamState:
     task_status: dict[str, Any] | None = None
     artifact: dict[str, Any] | None = None
     deployment: dict[str, Any] | None = None
+    tool_calls: list[ToolInvocation] | None = None
+    failed: bool = False
+    error: str | None = None
+
+
+@dataclass(slots=True)
+class _ToolRoundResult:
+    messages: list[dict[str, Any]]
+    failed: bool = False
+    error: str | None = None
+
+
+class AgentReplyError(RuntimeError):
+    """Raised when a provider returned an error as text rather than exception."""
 
 
 class AgentDispatcher:
     def __init__(self, manager: BroadcastManager | None = None) -> None:
         self._manager = manager
+        self._tool_registry = build_default_registry()
 
     async def handle_message(self, session_id: int, content: str, db_session: AsyncSession) -> None:
         session = await self._get_session(db_session, session_id)
@@ -845,6 +913,44 @@ class AgentDispatcher:
                     summary_content,
                     subtype=summary_meta["subtype"],
                     meta=summary_meta,
+            )
+                return
+            if getattr(reply, "failed", False):
+                message = getattr(reply, "error", None) or reply.content or "Agent reply failed"
+                await update_current_task_status(task, TaskStatus.FAILED, message)
+                await self.broadcast_note(
+                    session,
+                    db_session,
+                    f"Task {task.id} failed: {message}",
+                    subtype="failure",
+                    meta={
+                        "task_id": task.id,
+                        "assignee": task.assignee,
+                        "status": "failed",
+                        "error": message,
+                    },
+                )
+                summary_content, summary_meta = build_final_summary_note(
+                    plan,
+                    {
+                        task.id: TaskResult(
+                            task_id=task.id,
+                            assignee=task.assignee,
+                            status=TaskStatus.FAILED,
+                            content=reply.content,
+                            artifact=reply.artifact,
+                            deployment=reply.deployment,
+                            error=message,
+                        )
+                    },
+                    duration_ms=max(0, round((time.perf_counter() - execution_started_at) * 1000)),
+                )
+                await self.broadcast_note(
+                    session,
+                    db_session,
+                    summary_content,
+                    subtype=summary_meta["subtype"],
+                    meta=summary_meta,
                 )
                 return
             await update_current_task_status(task, TaskStatus.OK)
@@ -895,6 +1001,9 @@ class AgentDispatcher:
         prompt_messages = self._build_prompt_messages(history, user_content)
         state = _StreamState()
         agent_meta = agent_override or await self._resolve_agent(db_session, model_name)
+        if not self._agent_has_guided_json(agent_meta):
+            prompt_messages = self._with_tool_prompt(prompt_messages)
+            agent_meta = self._agent_with_tools(agent_meta) if self._supports_native_tools(agent_meta) else agent_meta
 
         message = ChatMessage(
             session_id=session.id,
@@ -911,6 +1020,17 @@ class AgentDispatcher:
         db_session.add(message)
         message.streaming = True
         await self._commit_and_broadcast_message(db_session, session.id, message)
+        executor = ToolExecutor(self._tool_registry, max_calls_per_message=_TOOL_MAX_CALLS_PER_MESSAGE)
+        tool_context = ToolContext(
+            session_id=session.id,
+            message_id=message.id,
+            agent=model_name,
+            db_session=db_session,
+            task_id=task_id,
+            history=history,
+        )
+        round_no = 0
+        final_raw_buffer = ""
 
         # Accumulate raw text (including any <think>…</think> tags) and split
         # it on every chunk so the broadcast only carries the user-visible part
@@ -921,51 +1041,87 @@ class AgentDispatcher:
         # closing tag. Without this, the user would see thinking content
         # briefly flash in the main bubble before snapping into the panel
         # when </think> finally arrives. We decide once on the early prefix.
-        raw_buffer = ""
-        implicit_mode: bool | None = None
-        stream = (
-            call_llm_stream_for_agent(prompt_messages, agent_meta)
-            if agent_meta is not None
-            else call_llm_stream(prompt_messages, model_name)
-        )
-        last_checkpoint_at = asyncio.get_running_loop().time()
-        last_checkpoint_chars = 0
-        async for chunk in stream:
-            raw_buffer += chunk
+        while True:
+            round_no += 1
+            raw_buffer = ""
+            implicit_mode: bool | None = None
+            native_tool_calls: list[ToolInvocation] = []
+            stream = (
+                call_llm_stream_for_agent(prompt_messages, agent_meta)
+                if agent_meta is not None
+                else call_llm_stream(prompt_messages, model_name)
+            )
+            last_checkpoint_at = asyncio.get_running_loop().time()
+            last_checkpoint_chars = 0
+            async for chunk in stream:
+                if self._is_tool_call_event(chunk):
+                    native_tool_calls.extend(self._tool_invocations_from_event(chunk, model_name, task_id))
+                    continue
 
-            if implicit_mode is None and len(raw_buffer) >= 24:
-                implicit_mode = _looks_like_implicit_thinking(raw_buffer)
+                raw_buffer += str(chunk)
 
-            if implicit_mode and "</think>" not in raw_buffer and "<think>" not in raw_buffer:
-                # Pure mid-stream reasoning: route everything to the panel.
-                message.content = ""
-                message.reasoning = raw_buffer
-                message.task_status = None
-            else:
-                reasoning, visible, _ = extract_thinking(raw_buffer)
-                streamed = stream_agent_output(visible)
-                message.content = streamed.content
-                message.task_status = streamed.task_status
-                message.reasoning = reasoning or None
+                if implicit_mode is None and len(raw_buffer) >= 24:
+                    implicit_mode = _looks_like_implicit_thinking(raw_buffer)
 
-            state.content = raw_buffer  # full raw kept for final parse
-            await self._broadcast_message(db_session, session.id, message)
+                if implicit_mode and "</think>" not in raw_buffer and "<think>" not in raw_buffer:
+                    # Pure mid-stream reasoning: route everything to the panel.
+                    message.content = ""
+                    message.reasoning = raw_buffer
+                    message.task_status = None
+                else:
+                    reasoning, visible, _ = extract_thinking(raw_buffer)
+                    streamed = stream_agent_output(visible)
+                    message.content = streamed.content
+                    message.task_status = streamed.task_status
+                    message.reasoning = reasoning or None
 
-            now = asyncio.get_running_loop().time()
-            streamed_chars = len(message.content or "") + len(message.reasoning or "")
-            if (
-                now - last_checkpoint_at >= _STREAM_DB_CHECKPOINT_SECONDS
-                or streamed_chars - last_checkpoint_chars >= _STREAM_DB_CHECKPOINT_CHARS
-            ):
-                await self._checkpoint_message(db_session, message)
-                last_checkpoint_at = now
-                last_checkpoint_chars = streamed_chars
+                state.content = raw_buffer  # full raw kept for final parse
+                await self._broadcast_message(db_session, session.id, message)
 
-        parsed = parse_agent_output(raw_buffer)
+                now = asyncio.get_running_loop().time()
+                streamed_chars = len(message.content or "") + len(message.reasoning or "")
+                if (
+                    now - last_checkpoint_at >= _STREAM_DB_CHECKPOINT_SECONDS
+                    or streamed_chars - last_checkpoint_chars >= _STREAM_DB_CHECKPOINT_CHARS
+                ):
+                    await self._checkpoint_message(db_session, message)
+                    last_checkpoint_at = now
+                    last_checkpoint_chars = streamed_chars
+
+            final_raw_buffer = raw_buffer
+            tool_calls = native_tool_calls or self._extract_tool_call_fences(raw_buffer, model_name, task_id)
+            if not tool_calls:
+                break
+            if round_no >= _TOOL_MAX_ROUNDS:
+                await self._append_tool_meta(message, {"status": "failed", "error": "tool round limit reached"})
+                setattr(message, "_tool_failed", "tool round limit reached")
+                break
+            tool_round = await self._run_tool_round(
+                session=session,
+                db_session=db_session,
+                message=message,
+                prompt_messages=prompt_messages,
+                assistant_raw=raw_buffer,
+                tool_calls=tool_calls,
+                executor=executor,
+                context=tool_context,
+            )
+            prompt_messages = tool_round.messages
+            if tool_round.failed:
+                setattr(message, "_tool_failed", tool_round.error or "tool call failed")
+            elif hasattr(message, "_tool_failed"):
+                delattr(message, "_tool_failed")
+            await self._checkpoint_message(db_session, message)
+
+        parsed = parse_agent_output(self._strip_tool_call_fences(final_raw_buffer))
+        reply_error = self._provider_error_from_text(parsed.content)
+        tool_error = str(getattr(message, "_tool_failed", "") or "") or None
+        final_error = reply_error or tool_error
         message.content = parsed.content
-        message.task_status = None
-        message.artifact = parsed.artifact
-        message.deployment = parsed.deployment
+        message.task_status = self._failure_task_status(final_error) if final_error else None
+        tool_artifact, tool_deployment = self._latest_tool_outputs(message)
+        message.artifact = tool_artifact or parsed.artifact
+        message.deployment = tool_deployment or parsed.deployment
         message.reasoning = parsed.reasoning or None
         message.streaming = False
 
@@ -976,6 +1132,8 @@ class AgentDispatcher:
         state.task_status = message.task_status
         state.artifact = message.artifact
         state.deployment = message.deployment
+        state.failed = final_error is not None
+        state.error = final_error
         return state
 
     async def _collect_agent_reply(
@@ -1005,6 +1163,379 @@ class AgentDispatcher:
             artifact=parsed.artifact,
             deployment=parsed.deployment,
         )
+
+    def _with_tool_prompt(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if any(message.get("sender") == "AgentHub" and "AgentHub tool protocol" in str(message.get("content") or "") for message in messages):
+            return messages
+        insert_at = 1 if messages and messages[0].get("role") == "system" else 0
+        tool_message = {"role": "system", "content": _TOOL_SYSTEM_PROMPT, "sender": "AgentHub"}
+        return [*messages[:insert_at], tool_message, *messages[insert_at:]]
+
+    def _agent_with_tools(self, agent: Any) -> Any:
+        tools = self._tool_registry.openai_tools()
+        if agent is None:
+            return None
+        if isinstance(agent, dict):
+            next_agent = dict(agent)
+            next_agent["tools"] = tools
+            return next_agent
+        return {
+            "name": getattr(agent, "name"),
+            "avatar": getattr(agent, "avatar", ""),
+            "description": getattr(agent, "description", ""),
+            "tags": getattr(agent, "tags", None),
+            "provider": getattr(agent, "provider", "vllm"),
+            "model": getattr(agent, "model", ""),
+            "system_prompt": getattr(agent, "system_prompt", ""),
+            "enabled": getattr(agent, "enabled", True),
+            "group_chain": getattr(agent, "group_chain", False),
+            "api_base": getattr(agent, "api_base", ""),
+            "api_key": getattr(agent, "api_key", ""),
+            "custom": getattr(agent, "custom", False),
+            "tools": tools,
+        }
+
+    def _supports_native_tools(self, agent: Any) -> bool:
+        if agent is None:
+            return False
+        provider = str(agent.get("provider") if isinstance(agent, dict) else getattr(agent, "provider", "")).strip()
+        if provider == "openai":
+            return True
+        if provider in {"openai_compatible", "vllm", "qwen"}:
+            return _OPENAI_COMPAT_NATIVE_TOOLS
+        return False
+
+    def _agent_has_guided_json(self, agent: Any) -> bool:
+        if agent is None:
+            return False
+        if isinstance(agent, dict):
+            return isinstance(agent.get("guided_json") or agent.get("guidedJson"), dict)
+        return isinstance(getattr(agent, "guided_json", None) or getattr(agent, "guidedJson", None), dict)
+
+    def _provider_error_from_text(self, content: str) -> str | None:
+        text = str(content or "").strip()
+        if not text:
+            return None
+        head = text[:1600]
+        if any(marker in head for marker in _PROVIDER_ERROR_MARKERS):
+            return _trim_prompt_text(text, 900)
+        return None
+
+    def _failure_task_status(self, error: str) -> dict[str, Any]:
+        return {
+            "kind": "agent_error",
+            "steps": [
+                {
+                    "name": _trim_prompt_text(error, 240),
+                    "status": "failed",
+                }
+            ],
+        }
+
+    def _is_tool_call_event(self, chunk: Any) -> bool:
+        return isinstance(chunk, dict) and chunk.get("type") == "tool_calls" and isinstance(chunk.get("calls"), list)
+
+    def _tool_invocations_from_event(self, event: dict[str, Any], agent: str, task_id: str | None) -> list[ToolInvocation]:
+        invocations: list[ToolInvocation] = []
+        for index, item in enumerate(event.get("calls") or []):
+            if isinstance(item, ToolCallDelta):
+                invocations.append(
+                    ToolInvocation(
+                        id=item.id or f"tool-call-{index}",
+                        name=item.name,
+                        arguments=dict(item.arguments or {}),
+                        agent=agent,
+                        task_id=task_id,
+                    )
+                )
+            elif isinstance(item, dict):
+                invocations.append(
+                    ToolInvocation(
+                        id=str(item.get("id") or f"tool-call-{index}"),
+                        name=str(item.get("name") or item.get("tool") or ""),
+                        arguments=dict(item.get("arguments") or {}),
+                        agent=agent,
+                        task_id=task_id,
+                    )
+                )
+        return [item for item in invocations if item.name]
+
+    def _extract_tool_call_fences(self, content: str, agent: str, task_id: str | None) -> list[ToolInvocation]:
+        invocations: list[ToolInvocation] = []
+        for index, match in enumerate(_TOOL_FENCE_RE.finditer(content or "")):
+            try:
+                payload = json.loads(match.group("body").strip())
+            except json.JSONDecodeError:
+                continue
+            candidates = payload if isinstance(payload, list) else payload.get("tools") if isinstance(payload, dict) and isinstance(payload.get("tools"), list) else [payload]
+            for item in candidates:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("tool") or item.get("name") or "").strip()
+                if not name:
+                    continue
+                invocations.append(
+                    ToolInvocation(
+                        id=str(item.get("id") or f"fence-tool-{index}-{len(invocations)}"),
+                        name=name,
+                        arguments=dict(item.get("arguments") or item.get("args") or {}),
+                        agent=agent,
+                        task_id=task_id,
+                    )
+                )
+        return invocations
+
+    def _strip_tool_call_fences(self, content: str) -> str:
+        return _TOOL_FENCE_RE.sub("", content or "").strip()
+
+    async def _run_tool_round(
+        self,
+        *,
+        session: ChatSession,
+        db_session: AsyncSession,
+        message: ChatMessage,
+        prompt_messages: list[dict[str, Any]],
+        assistant_raw: str,
+        tool_calls: list[ToolInvocation],
+        executor: ToolExecutor,
+        context: ToolContext,
+    ) -> _ToolRoundResult:
+        result_messages: list[dict[str, Any]] = []
+        failed = False
+        first_error: str | None = None
+        for invocation in tool_calls:
+            resolved_name = self._tool_registry.resolve_name(invocation.name)
+            if resolved_name != invocation.name:
+                invocation = ToolInvocation(
+                    id=invocation.id,
+                    name=resolved_name,
+                    arguments=invocation.arguments,
+                    agent=invocation.agent,
+                    task_id=invocation.task_id,
+                )
+            record = await self._create_tool_record(db_session, session.id, message.id, invocation)
+            await self._append_tool_meta(
+                message,
+                {
+                    "id": invocation.id,
+                    "name": invocation.name,
+                    "status": "running",
+                    "arguments": invocation.arguments,
+                    "task_id": invocation.task_id,
+                },
+            )
+            await self._broadcast_tool_event(session.id, "tool_call_started", invocation, record, None)
+            try:
+                result = await executor.execute(context, invocation)
+            except ToolError as exc:
+                result = None
+                failed = True
+                first_error = first_error or str(exc)
+                await self._finish_tool_record(db_session, record, status="failed", summary="", error=str(exc), artifact=None, deployment=None, duration_ms=None)
+                await self._append_tool_meta(
+                    message,
+                    {
+                        "id": invocation.id,
+                        "name": invocation.name,
+                        "status": "failed",
+                        "error": str(exc),
+                        "tool_call_db_id": record.id,
+                    },
+                )
+                await self._broadcast_tool_event(session.id, "tool_call_failed", invocation, record, {"error": str(exc)})
+                result_messages.append(
+                    {
+                        "role": "user",
+                        "content": f"[AgentHub tool result: {invocation.name}]\n"
+                        + json.dumps({"ok": False, "error": str(exc), "tool": invocation.name}, ensure_ascii=False),
+                        "sender": "AgentHub",
+                    }
+                )
+                continue
+
+            await self._finish_tool_record(
+                db_session,
+                record,
+                status="completed" if result.ok else "failed",
+                summary=result.summary(),
+                error=result.error,
+                artifact=result.artifact,
+                deployment=result.deployment,
+                duration_ms=result.duration_ms,
+            )
+            if not result.ok:
+                failed = True
+                first_error = first_error or result.error or result.summary() or f"tool failed: {invocation.name}"
+            if result.artifact:
+                setattr(message, "_latest_tool_artifact", result.artifact)
+            if result.deployment:
+                setattr(message, "_latest_tool_deployment", result.deployment)
+            await self._append_tool_meta(
+                message,
+                {
+                    "id": invocation.id,
+                    "name": invocation.name,
+                    "status": "completed" if result.ok else "failed",
+                    "summary": result.summary(260),
+                    "duration_ms": result.duration_ms,
+                    "artifact": self._artifact_meta(result.artifact),
+                    "deployment": self._deployment_meta(result.deployment),
+                    "error": result.error,
+                    "tool_call_db_id": record.id,
+                },
+            )
+            await self._broadcast_tool_event(session.id, "tool_call_completed" if result.ok else "tool_call_failed", invocation, record, result)
+            result_messages.append(
+                {
+                    "role": "user",
+                    "content": f"[AgentHub tool result: {invocation.name}]\n" + result.to_model_message(invocation)["content"],
+                    "sender": "AgentHub",
+                }
+            )
+
+        assistant_visible = self._strip_tool_call_fences(assistant_raw)
+        next_messages = list(prompt_messages)
+        next_messages.append({"role": "assistant", "content": assistant_visible or "(tool call requested)", "sender": message.sender})
+        next_messages.extend(result_messages)
+        return _ToolRoundResult(messages=next_messages, failed=failed, error=first_error)
+
+    async def _create_tool_record(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        message_id: int | None,
+        invocation: ToolInvocation,
+    ) -> ToolCall:
+        record = ToolCall(
+            session_id=session_id,
+            message_id=message_id,
+            task_id=invocation.task_id,
+            agent=invocation.agent,
+            tool_call_id=invocation.id,
+            tool_name=invocation.name,
+            arguments=invocation.arguments,
+            status="running",
+            result_summary="",
+            created_at=datetime.utcnow(),
+        )
+        db_session.add(record)
+        await db_session.flush()
+        return record
+
+    async def _finish_tool_record(
+        self,
+        db_session: AsyncSession,
+        record: ToolCall,
+        *,
+        status: str,
+        summary: str,
+        error: str | None,
+        artifact: dict[str, Any] | None,
+        deployment: dict[str, Any] | None,
+        duration_ms: int | None,
+    ) -> None:
+        record.status = status
+        record.result_summary = summary[:2000]
+        record.error = error
+        record.artifact = artifact
+        record.deployment = deployment
+        record.duration_ms = duration_ms
+        record.completed_at = datetime.utcnow()
+        await db_session.flush()
+
+    async def _append_tool_meta(self, message: ChatMessage, item: dict[str, Any]) -> None:
+        meta = dict(message.meta or {})
+        meta["kind"] = meta.get("kind") or "agent_message"
+        tool_calls = list(meta.get("tool_calls") or [])
+        item_id = item.get("id")
+        replaced = False
+        for index, existing in enumerate(tool_calls):
+            if item_id and existing.get("id") == item_id:
+                merged = dict(existing)
+                merged.update({key: value for key, value in item.items() if value is not None})
+                tool_calls[index] = merged
+                replaced = True
+                break
+        if not replaced:
+            tool_calls.append({key: value for key, value in item.items() if value is not None})
+        meta["tool_calls"] = tool_calls
+        message.meta = meta
+
+    async def _broadcast_tool_event(
+        self,
+        session_id: int,
+        event_type: str,
+        invocation: ToolInvocation,
+        record: ToolCall,
+        result: ToolResult | dict[str, Any] | None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "type": event_type,
+            "session_id": session_id,
+            "tool_call": {
+                "id": invocation.id,
+                "db_id": record.id,
+                "message_id": record.message_id,
+                "name": invocation.name,
+                "agent": invocation.agent,
+                "task_id": invocation.task_id,
+                "status": record.status,
+                "arguments": invocation.arguments,
+                "started_at": record.created_at.isoformat() if record.created_at else None,
+            },
+        }
+        if isinstance(result, ToolResult):
+            payload["tool_call"].update(
+                {
+                    "summary": result.summary(260),
+                    "duration_ms": result.duration_ms,
+                    "artifact": self._artifact_meta(result.artifact),
+                    "deployment": self._deployment_meta(result.deployment),
+                    "error": result.error,
+                }
+            )
+        elif isinstance(result, dict):
+            payload["tool_call"].update(result)
+        await self._broadcast(None, session_id, payload)  # type: ignore[arg-type]
+
+    def _latest_tool_outputs(self, message: ChatMessage) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        return getattr(message, "_latest_tool_artifact", None), getattr(message, "_latest_tool_deployment", None)
+
+    def _artifact_meta(self, artifact: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not artifact:
+            return None
+        meta = {
+            key: artifact.get(key)
+            for key in (
+                "id",
+                "type",
+                "title",
+                "filename",
+                "language",
+                "mimeType",
+                "encoding",
+                "additions",
+                "deletions",
+                "changeType",
+                "change_type",
+                "code",
+                "content",
+            )
+            if artifact.get(key) is not None
+        }
+        if isinstance(artifact.get("stats"), dict):
+            meta["stats"] = artifact["stats"]
+        return meta
+
+    def _deployment_meta(self, deployment: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not deployment:
+            return None
+        meta = {
+            key: deployment.get(key)
+            for key in ("url", "status", "artifactId", "artifactTitle", "inline")
+            if deployment.get(key) is not None
+        }
+        return meta
 
     async def _broadcast(self, db_session: AsyncSession, session_id: int, payload: dict[str, Any]) -> None:
         if self._manager is None:

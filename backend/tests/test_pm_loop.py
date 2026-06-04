@@ -157,6 +157,18 @@ def test_final_summary_note_reports_dashboard_totals():
         },
     )
 
+
+def _artifact_result(task_id, artifact, assignee="Qwen"):
+    return TaskResult(
+        task_id=task_id,
+        assignee=assignee,
+        status=TaskStatus.OK,
+        content="artifact ready",
+        artifact=artifact,
+        deployment=None,
+        error=None,
+    )
+
     assert note.startswith("PM 总结：")
     assert "完成 1 / 失败 1 / 受阻 0" in note
     assert "t1" not in note
@@ -173,7 +185,52 @@ def test_final_summary_note_reports_dashboard_totals():
     assert meta["completion_rate"] == 50
     assert meta["artifact_count"] == 0
     assert meta["deployment_count"] == 0
-    assert "items" not in meta
+    assert meta["artifact_additions"] == 0
+    assert meta["artifact_deletions"] == 0
+    assert meta["artifacts"] == []
+
+
+def test_final_summary_note_reports_artifact_changes():
+    plan = _plan([_task("t1", assignee="Qwen"), _task("t2", assignee="BugWe")])
+    note, meta = build_final_summary_note(
+        plan,
+        {
+            "t1": _artifact_result(
+                "t1",
+                {
+                    "type": "code",
+                    "title": "Calculator",
+                    "filename": "calculator.py",
+                    "language": "python",
+                    "code": "def add(a, b):\n    return a + b\n",
+                },
+                "Qwen",
+            ),
+            "t2": _artifact_result(
+                "t2",
+                {
+                    "type": "diff",
+                    "title": "Patch",
+                    "filename": "calculator.py.diff",
+                    "language": "diff",
+                    "code": "--- a/calculator.py\n+++ b/calculator.py\n@@ -1 +1,2 @@\n-old\n+new\n+extra\n",
+                },
+                "BugWe",
+            ),
+        },
+    )
+
+    assert note.startswith("PM 总结：")
+    assert meta["artifact_count"] == 2
+    assert meta["artifact_additions"] == 4
+    assert meta["artifact_deletions"] == 1
+    assert [item["filename"] for item in meta["artifacts"]] == ["calculator.py", "calculator.py.diff"]
+    assert meta["artifacts"][0]["assignee"] == "Qwen"
+    assert meta["artifacts"][0]["additions"] == 2
+    assert meta["artifacts"][0]["deletions"] == 0
+    assert meta["artifacts"][1]["change_type"] == "modified"
+    assert meta["artifacts"][1]["additions"] == 2
+    assert meta["artifacts"][1]["deletions"] == 1
 
 
 def test_rework_adds_round():

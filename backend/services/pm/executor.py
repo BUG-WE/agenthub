@@ -229,6 +229,32 @@ class TaskGraphExecutor:
                     task_id=task.id,
                 )
                 await _finalize_session(branch_db)
+            if getattr(reply, "failed", False):
+                message = str(getattr(reply, "error", "") or getattr(reply, "content", "") or "Agent reply failed")
+                async with self.session_factory() as branch_db:
+                    await self.dispatcher.broadcast_note(
+                        self.session,
+                        branch_db,
+                        f"Task {task.id} failed: {message}",
+                        subtype="failure",
+                        meta={
+                            "task_id": task.id,
+                            "assignee": task.assignee,
+                            "status": "failed",
+                            "error": message,
+                        },
+                    )
+                    await _finalize_session(branch_db)
+                await self._emit_status(task, TaskStatus.FAILED, message)
+                return TaskResult(
+                    task_id=task.id,
+                    assignee=task.assignee,
+                    status=TaskStatus.FAILED,
+                    content=str(getattr(reply, "content", "") or ""),
+                    artifact=getattr(reply, "artifact", None),
+                    deployment=getattr(reply, "deployment", None),
+                    error=message,
+                )
             await self._emit_status(task, TaskStatus.OK, None)
             return TaskResult(
                 task_id=task.id,
