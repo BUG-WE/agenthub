@@ -3,6 +3,7 @@ import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
+import { artifactLooksHtml } from './artifacts/artifactUtils'
 import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, regenerateMessage, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessage, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
@@ -139,16 +140,27 @@ function extractDiffTargetFilename(diffText) {
 
 function findArtifactForDeployment(messages, deployment) {
   const artifactId = deployment?.artifactId
-  for (const message of messages) {
-    const artifact = message.artifact
-    if (!artifact) continue
-    if (artifact.type === 'collection' && Array.isArray(artifact.items)) {
-      const found = artifact.items.find(item => item.id === artifactId || item.type === 'html')
-      if (found) return found
+  if (artifactId) {
+    for (const message of messages) {
+      const artifact = message.artifact
+      if (!artifact) continue
+      if (artifact.type === 'collection' && Array.isArray(artifact.items)) {
+        const found = artifact.items.find(item => item.id === artifactId)
+        if (found) return found
+      }
+      if (artifact.id === artifactId) return artifact
     }
-    if (artifact.id === artifactId || artifact.type === 'html') return artifact
   }
   if (deployment?.artifact) return deployment.artifact
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const artifact = messages[index].artifact
+    if (!artifact) continue
+    if (artifact.type === 'collection' && Array.isArray(artifact.items)) {
+      const found = [...artifact.items].reverse().find(item => artifactLooksHtml(item))
+      if (found) return found
+    }
+    if (artifactLooksHtml(artifact)) return artifact
+  }
   return null
 }
 
@@ -174,6 +186,51 @@ function normalizeMessage(message) {
     createdAt: message.created_at || null,
     meta: message.meta || null,
   }
+}
+
+function isToolCallEvent(data) {
+  return data?.type === 'tool_call_started'
+    || data?.type === 'tool_call_completed'
+    || data?.type === 'tool_call_failed'
+}
+
+function normalizeToolCallEvent(data) {
+  const call = data?.tool_call || {}
+  if (!call.id) return null
+  const status = call.status || (
+    data.type === 'tool_call_started'
+      ? 'running'
+      : data.type === 'tool_call_failed'
+        ? 'failed'
+        : 'completed'
+  )
+  return {
+    id: call.id,
+    name: call.name,
+    status,
+    summary: call.summary,
+    error: call.error,
+    duration_ms: call.duration_ms,
+    started_at: call.started_at,
+    artifact: call.artifact,
+    deployment: call.deployment,
+    arguments: call.arguments,
+    task_id: call.task_id,
+    tool_call_db_id: call.db_id,
+  }
+}
+
+function mergeToolCallMeta(message, toolCall) {
+  if (!message || !toolCall) return message
+  const meta = { ...(message.meta || {}), kind: message.meta?.kind || 'agent_message' }
+  const calls = Array.isArray(meta.tool_calls) ? [...meta.tool_calls] : []
+  const index = calls.findIndex(item => item.id === toolCall.id)
+  if (index >= 0) {
+    calls[index] = { ...calls[index], ...Object.fromEntries(Object.entries(toolCall).filter(([, value]) => value !== undefined && value !== null)) }
+  } else {
+    calls.push(Object.fromEntries(Object.entries(toolCall).filter(([, value]) => value !== undefined && value !== null)))
+  }
+  return { ...message, meta: { ...meta, tool_calls: calls } }
 }
 
 function normalizeSession(session) {
@@ -208,6 +265,7 @@ export default function App() {
   // Sessions whose history is currently being fetched, so we don't refetch.
   const fetchedRef = useRef(new Set())
   const [drawerArtifact, setDrawerArtifact] = useState(null)
+  const [drawerInitialTab, setDrawerInitialTab] = useState('preview')
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
   const [runtimeAgentConfig, setRuntimeAgentConfig] = useState({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
   const [dashboardByAgent, setDashboardByAgent] = useState({})
@@ -388,10 +446,27 @@ export default function App() {
     const sessionId = data.session_id
     if (typeof sessionId !== 'number') return
 
+    if (isToolCallEvent(data)) {
+      const messageId = data.tool_call?.message_id
+      const toolCall = normalizeToolCallEvent(data)
+      if (messageId == null || !toolCall) return
+      setMessagesBySession(prev => {
+        const list = prev[sessionId] || []
+        const next = list.map(message =>
+          message.id === messageId ? mergeToolCallMeta(message, toolCall) : message,
+        )
+        return { ...prev, [sessionId]: next }
+      })
+      updateSessionStatus(sessionId, 'processing')
+      return
+    }
+
+    if (data.id === null || data.id === undefined) return
+
     const normalized = normalizeMessage(data)
 
     setMessagesBySession(prev => {
-      const list = prev[sessionId] || []
+      const list = (prev[sessionId] || []).filter(message => message.id !== null && message.id !== undefined)
       const idx = list.findIndex(message => message.id === normalized.id)
       let next
       if (idx >= 0) {
@@ -754,6 +829,7 @@ export default function App() {
 
   const handleOpenArtifact = (artifact) => {
     setPatchError(null)
+    setDrawerInitialTab(artifactLooksHtml(artifact) ? 'preview' : 'editor')
     setDrawerArtifact(artifact)
   }
 
@@ -804,6 +880,7 @@ export default function App() {
         if (normalized.artifact) {
           const patched = iterArtifactItems(normalized.artifact)[0]
           if (patched) {
+            setDrawerInitialTab(artifactLooksHtml(patched) ? 'preview' : 'editor')
             setDrawerArtifact({ ...patched, messageId: normalized.id })
           }
         }
@@ -825,6 +902,7 @@ export default function App() {
   const handleOpenPreview = (deployment) => {
     const artifact = findArtifactForDeployment(messages, deployment)
     if (artifact) {
+      setDrawerInitialTab('preview')
       setDrawerArtifact({ ...artifact, title: deployment.artifactTitle || artifact.title || `预览 - ${deployment.url}` })
     }
   }
@@ -902,7 +980,10 @@ export default function App() {
       const refreshedArtifact = normalized.artifact?.type === 'collection'
         ? normalized.artifact.items.find(item => sameArtifactItem(item, updated))
         : normalized.artifact
-      if (refreshedArtifact) setDrawerArtifact(refreshedArtifact)
+      if (refreshedArtifact) {
+        setDrawerInitialTab(artifactLooksHtml(refreshedArtifact) ? 'preview' : 'editor')
+        setDrawerArtifact(refreshedArtifact)
+      }
     } catch (err) {
       console.error('Failed to update artifact:', err)
     }
@@ -972,6 +1053,7 @@ export default function App() {
       )}
       <ArtifactDrawer
         artifact={drawerArtifact}
+        initialTab={drawerInitialTab}
         onClose={() => setDrawerArtifact(null)}
         onUpdate={handleUpdateArtifact}
         applyContext={buildApplyContext(drawerArtifact, messagesBySession, patchResults, patchPending, patchError, handleApplyPatch)}

@@ -2,16 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { Download, FileCode2, FileText, Monitor, X } from 'lucide-react'
 import HtmlPreview from './HtmlPreview'
 import DiffPreview from './DiffPreview'
+import { artifactBody, artifactLooksDiff, artifactLooksHtml } from './artifactUtils'
 import CopyButton from '../components/CopyButton'
 
-function artifactBody(artifact) {
-  return artifact?.code || artifact?.content || ''
-}
-
-function artifactLabel(type) {
-  if (type === 'diff') return 'DIFF'
-  if (type === 'html') return 'HTML'
-  if (type === 'file') return 'FILE'
+function artifactLabel(artifact) {
+  if (artifactLooksDiff(artifact)) return 'DIFF'
+  if (artifactLooksHtml(artifact)) return 'HTML'
+  if (artifact?.type === 'file') return 'FILE'
   return 'CODE'
 }
 
@@ -32,7 +29,7 @@ function downloadArtifact(artifact, body) {
 }
 
 function PreviewPane({ artifact, code, applyContext }) {
-  if (artifact?.type === 'html') {
+  if (artifactLooksHtml(artifact)) {
     return (
       <HtmlPreview
         code={code}
@@ -96,8 +93,8 @@ function PreviewPane({ artifact, code, applyContext }) {
   )
 }
 
-export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyContext }) {
-  const [tab, setTab] = useState('preview')
+export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyContext, initialTab = 'preview' }) {
+  const [tab, setTab] = useState(initialTab)
   const [shown, setShown] = useState(artifact)
   const [code, setCode] = useState(artifactBody(artifact))
   const codeRef = useRef(null)
@@ -111,8 +108,8 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
 
   useEffect(() => {
     setCode(artifactBody(shown))
-    setTab('preview')
-  }, [shown])
+    setTab(initialTab)
+  }, [shown, initialTab])
 
   const handleSave = () => {
     const next = shown?.type === 'file'
@@ -177,7 +174,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'preview' ? (
-          shown?.type === 'html' ? (
+          artifactLooksHtml(shown) ? (
             <PreviewPane artifact={shown} code={code} applyContext={applyContext} />
           ) : (
             <div className="flex h-full min-h-0 flex-col bg-slate-50 p-4">
@@ -198,7 +195,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
           <div className="flex h-full min-h-0 flex-col bg-slate-900">
             <div className="px-4 py-2 bg-slate-800 border-b border-slate-700 flex items-center gap-2">
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 font-mono uppercase shrink-0">
-                {artifactLabel(shown?.type)}
+                {artifactLabel(shown)}
               </span>
               <span className="text-[12px] text-slate-400 font-mono truncate flex-1 min-w-0">
                 {shown?.filename || shown?.title || 'artifact.txt'}

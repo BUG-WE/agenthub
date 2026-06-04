@@ -14,12 +14,15 @@ import {
   BarChart3,
   CheckCircle2,
   Clock3,
+  FileCode2,
+  Maximize2,
   OctagonAlert,
   Package,
   RotateCcw,
   Rocket,
   XCircle,
 } from 'lucide-react'
+import { artifactBody, artifactLooksHtml } from '../artifacts/artifactUtils'
 
 const KNOWN_SUBTYPES = new Set(['summary', 'decision', 'failure', 'rework', 'cutoff'])
 
@@ -38,7 +41,7 @@ function formatDuration(ms) {
   return rest ? `${minutes}m ${rest}s` : `${minutes}m`
 }
 
-function MetricCard({ Icon, label, value, tone = 'slate' }) {
+function MetricCard({ Icon, label, value, detail, tone = 'slate' }) {
   const toneClass = {
     emerald: 'border-emerald-100 bg-emerald-50 text-emerald-700',
     red: 'border-red-100 bg-red-50 text-red-700',
@@ -54,11 +57,139 @@ function MetricCard({ Icon, label, value, tone = 'slate' }) {
         <span className="truncate">{label}</span>
       </div>
       <div className="mt-1 text-[17px] font-semibold leading-none">{value}</div>
+      {detail ? <div className="mt-1 truncate text-[11px] font-medium opacity-80">{detail}</div> : null}
     </div>
   )
 }
 
-const SummaryCard = memo(function SummaryCard({ meta }) {
+function toSafeNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.max(0, number) : 0
+}
+
+function formatChangeSummary(additions, deletions) {
+  const plus = toSafeNumber(additions)
+  const minus = toSafeNumber(deletions)
+  if (!plus && !minus) return '0'
+  return `+${plus} -${minus}`
+}
+
+function changeTypeLabel(value) {
+  return {
+    created: '新增',
+    modified: '修改',
+    updated: '修改',
+    patched: '修改',
+    deleted: '删除',
+  }[String(value || '').toLowerCase()] || '产物'
+}
+
+function artifactKindLabel(item) {
+  const type = String(item?.type || '').toLowerCase()
+  const language = item?.language ? String(item.language) : ''
+  if (artifactLooksHtml(item)) return 'HTML'
+  if (type === 'diff') return 'Diff'
+  if (type === 'code') return language || 'Code'
+  if (language) return language
+  return 'File'
+}
+
+function artifactActionLabel(item) {
+  const type = String(item?.type || '').toLowerCase()
+  if (type === 'diff') return '查看 Diff'
+  if (artifactLooksHtml(item)) return '打开预览'
+  if (type === 'file') return '查看附件'
+  return '查看源码'
+}
+
+function artifactLookupKeys(item) {
+  const keys = []
+  for (const value of [item?.id, item?.artifact_id, item?.filename, item?.title]) {
+    const normalized = String(value || '').trim()
+    if (normalized) keys.push(normalized.toLowerCase())
+  }
+  return keys
+}
+
+function resolveArtifact(item, availableArtifacts) {
+  const artifacts = Array.isArray(availableArtifacts) ? availableArtifacts : []
+  if (!item || !artifacts.length) return null
+  const keys = new Set(artifactLookupKeys(item))
+  const matches = artifacts.filter(artifact => artifactLookupKeys(artifact).some(key => keys.has(key)))
+  return matches.find(artifact => artifactBody(artifact).trim()) || matches[0] || null
+}
+
+const ArtifactChangeList = memo(function ArtifactChangeList({
+  artifacts,
+  additions,
+  deletions,
+  availableArtifacts = [],
+  onOpenArtifact,
+}) {
+  const items = Array.isArray(artifacts) ? artifacts : []
+  if (!items.length) return null
+
+  const visibleItems = items.slice(0, 6)
+  const hiddenCount = Math.max(0, items.length - visibleItems.length)
+  return (
+    <div className="mt-3 border-t border-current/5 pt-3">
+      <div className="mb-1.5 flex items-center justify-between gap-3 text-[11px] font-medium text-slate-500">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <Package size={12} className="shrink-0 text-slate-400" />
+          <span className="truncate">产物变更</span>
+        </span>
+        <span className="shrink-0 tabular-nums">
+          <span className="text-emerald-600">+{toSafeNumber(additions)}</span>
+          <span className="ml-1 text-red-500">-{toSafeNumber(deletions)}</span>
+        </span>
+      </div>
+      <div className="divide-y divide-slate-100 rounded-md border border-slate-200 bg-white/70">
+        {visibleItems.map((item, index) => {
+          const filename = item?.filename || item?.title || `artifact-${index + 1}`
+          const meta = [changeTypeLabel(item?.change_type), artifactKindLabel(item), item?.assignee]
+            .filter(Boolean)
+            .join(' · ')
+          const resolvedArtifact = resolveArtifact(item, availableArtifacts)
+          const canOpenArtifact = Boolean(resolvedArtifact && onOpenArtifact)
+          const actionLabel = artifactActionLabel(resolvedArtifact || item)
+          return (
+            <div key={item?.id || `${filename}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileCode2 size={14} className="shrink-0 text-slate-400" />
+                <div className="min-w-0">
+                  <div className="truncate text-[12px] font-medium text-slate-700" title={filename}>{filename}</div>
+                  <div className="truncate text-[11px] text-slate-400" title={meta}>{meta}</div>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-3">
+                {canOpenArtifact ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenArtifact(resolvedArtifact)}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#3370ff] transition-colors hover:bg-[#edf3ff] hover:text-[#2860e1]"
+                    title={actionLabel}
+                  >
+                    <Maximize2 size={12} />
+                    <span>{actionLabel}</span>
+                  </button>
+                ) : null}
+                <div className="min-w-[76px] text-right text-[12px] font-semibold tabular-nums">
+                  <span className="text-emerald-600">+{toSafeNumber(item?.additions)}</span>
+                  <span className="ml-1 text-red-500">-{toSafeNumber(item?.deletions)}</span>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+        {hiddenCount > 0 ? (
+          <div className="px-3 py-1.5 text-[11px] text-slate-400">另有 {hiddenCount} 个产物</div>
+        ) : null}
+      </div>
+    </div>
+  )
+})
+
+const SummaryCard = memo(function SummaryCard({ meta, availableArtifacts = [], onOpenArtifact }) {
   const {
     goal,
     counts = { ok: 0, failed: 0, blocked: 0 },
@@ -68,6 +199,9 @@ const SummaryCard = memo(function SummaryCard({ meta }) {
     duration_ms,
     artifact_count = 0,
     deployment_count = 0,
+    artifact_additions = 0,
+    artifact_deletions = 0,
+    artifacts = [],
     headline,
   } = meta
 
@@ -77,6 +211,10 @@ const SummaryCard = memo(function SummaryCard({ meta }) {
   const allOk = total > 0 && counts.ok === total && counts.failed === 0 && counts.blocked === 0
   const activeTotal = Math.max(total, 1)
   const exceptionCount = counts.failed + counts.blocked
+  const artifactItems = Array.isArray(artifacts) ? artifacts : []
+  const artifactTotal = Number(artifact_count || artifactItems.length || 0)
+  const artifactAdditions = artifact_additions || artifactItems.reduce((sum, item) => sum + toSafeNumber(item?.additions), 0)
+  const artifactDeletions = artifact_deletions || artifactItems.reduce((sum, item) => sum + toSafeNumber(item?.deletions), 0)
 
   const theme = allOk
     ? {
@@ -149,9 +287,22 @@ const SummaryCard = memo(function SummaryCard({ meta }) {
 
         <div className="mt-3 grid grid-cols-2 gap-2 border-t border-current/5 pt-3 sm:grid-cols-3">
           <MetricCard Icon={BarChart3} label="执行状态" value={allOk ? '正常' : '需关注'} tone={allOk ? 'emerald' : 'amber'} />
-          <MetricCard Icon={Package} label="产物" value={artifact_count} tone={artifact_count ? 'sky' : 'slate'} />
+          <MetricCard
+            Icon={Package}
+            label="产物"
+            value={artifactTotal}
+            detail={artifactTotal ? formatChangeSummary(artifactAdditions, artifactDeletions) : null}
+            tone={artifactTotal ? 'sky' : 'slate'}
+          />
           <MetricCard Icon={Rocket} label="部署" value={deployment_count} tone={deployment_count ? 'emerald' : 'slate'} />
         </div>
+        <ArtifactChangeList
+          artifacts={artifactItems}
+          additions={artifactAdditions}
+          deletions={artifactDeletions}
+          availableArtifacts={availableArtifacts}
+          onOpenArtifact={onOpenArtifact}
+        />
       </div>
     </div>
   )
@@ -191,13 +342,13 @@ const InlineNotice = memo(function InlineNotice({ subtype, content }) {
   )
 })
 
-function PMNoteCard({ message }) {
+function PMNoteCard({ message, availableArtifacts = [], onOpenArtifact }) {
   const meta = message.meta
   const content = message.content || ''
   if (!meta) return null
 
   if (meta.subtype === 'summary') {
-    return <SummaryCard meta={meta} />
+    return <SummaryCard meta={meta} availableArtifacts={availableArtifacts} onOpenArtifact={onOpenArtifact} />
   }
   if (meta.subtype === 'decision' || meta.subtype === 'failure' || meta.subtype === 'rework' || meta.subtype === 'cutoff') {
     return <InlineNotice subtype={meta.subtype} content={content} />

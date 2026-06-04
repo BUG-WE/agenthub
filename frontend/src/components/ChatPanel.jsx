@@ -25,6 +25,7 @@ import MessageBubble from './MessageBubble'
 import AttachmentPicker, { uploadFilesAsAttachments } from './AttachmentPicker'
 import FallbackBanner from './FallbackBanner'
 import SchedulerSidebar from './SchedulerSidebar'
+import { artifactLooksHtml } from '../artifacts/artifactUtils'
 
 function StatusDot({ status }) {
   const map = {
@@ -75,6 +76,7 @@ const MessageList = memo(function MessageList({
   onScroll,
   onOpenArtifact,
   onOpenPreview,
+  sessionArtifacts = [],
   onReply,
   onTogglePin,
   onRegenerate,
@@ -103,6 +105,7 @@ const MessageList = memo(function MessageList({
               defaultCollapsed={planWorkerMessageIds.has(msg.id) && !expandedMessageIds.has(msg.id)}
               onOpenArtifact={onOpenArtifact}
               onOpenPreview={onOpenPreview}
+              availableArtifacts={sessionArtifacts}
               onReply={onReply}
               onTogglePin={onTogglePin}
               onRegenerate={onRegenerate}
@@ -244,8 +247,9 @@ function artifactBody(artifact) {
   return artifact?.code || artifact?.content || ''
 }
 
-function artifactTypeMeta(type) {
-  if (type === 'html') return { Icon: Globe2, label: '网页', className: 'text-emerald-600 bg-emerald-50 border-emerald-100' }
+function artifactTypeMeta(artifact) {
+  const type = String(artifact?.type || '').toLowerCase()
+  if (artifactLooksHtml(artifact)) return { Icon: Globe2, label: '网页', className: 'text-emerald-600 bg-emerald-50 border-emerald-100' }
   if (type === 'diff') return { Icon: Code2, label: 'Diff', className: 'text-amber-600 bg-amber-50 border-amber-100' }
   if (type === 'file') return { Icon: FileText, label: '文件', className: 'text-slate-600 bg-slate-50 border-slate-100' }
   return { Icon: Code2, label: '代码', className: 'text-[#3370ff] bg-[#e4edff] border-blue-100' }
@@ -306,7 +310,7 @@ function ArtifactLibraryCard({ artifact, onOpen }) {
   // The full-screen ArtifactDrawer handles preview/edit — there's no value
   // duplicating a body snippet here, and the longer cards made the list feel
   // crowded once we added a date header per group.
-  const { Icon, label, className } = artifactTypeMeta(artifact.type)
+  const { Icon, label, className } = artifactTypeMeta(artifact)
   const title = artifact.title || artifact.filename || '未命名产物'
 
   return (
@@ -900,6 +904,7 @@ export default function ChatPanel({
     [sessionMessages, latestTaskPlanMessage],
   )
   const visibleMessages = useMemo(() => sessionMessages.filter((message, index, messages) => {
+    if (message.id === null || message.id === undefined) return false
     if (message.kind === 'fallback') return false
     if (message.kind === 'task_plan') return false
     if (shouldHideSingleDecisionNote(message, index, messages)) return false
@@ -980,7 +985,8 @@ export default function ChatPanel({
     if (!onRenameSession) return Promise.resolve(null)
     return onRenameSession(session.id, nextName)
   }
-  const lastMsg = session.messages[session.messages.length - 1]
+  const realMessages = session.messages.filter(message => message.id !== null && message.id !== undefined)
+  const lastMsg = realMessages[realMessages.length - 1]
   const fallbackMessages = session.messages.filter(message => message.kind === 'fallback')
   const isProcessing = session.task_status === 'processing'
   const assistantIsStillEmpty = lastMsg && !lastMsg.isUser && !lastMsg.content && !lastMsg.reasoning && !lastMsg.taskStatus && !lastMsg.artifact && !lastMsg.deployment
@@ -1154,6 +1160,7 @@ export default function ChatPanel({
           onScroll={handleMessagesScroll}
           onOpenArtifact={onOpenArtifact}
           onOpenPreview={onOpenPreview}
+          sessionArtifacts={sessionArtifacts}
           onReply={handleReplyMessage}
           onTogglePin={onTogglePinMessage}
           onRegenerate={onRegenerateMessage}

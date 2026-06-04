@@ -1,8 +1,8 @@
 import { memo, useEffect, useState } from 'react'
-import { CheckCircle2, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pencil, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
-import AgentFoldCard from './AgentFoldCard'
+import { artifactBody, artifactLooksHtml } from '../artifacts/artifactUtils'
 import CopyButton from './CopyButton'
 import PMNoteCard, { canRenderPMNote } from './PMNoteCard'
 import ReasoningPanel from './ReasoningPanel'
@@ -48,19 +48,155 @@ function TaskStatusCard({ status }) {
   )
 }
 
-function ArtifactOperationRow({ status }) {
+function ArtifactOperationRow({ status, className = '' }) {
   const action = status?.action || (status?.artifactType === 'diff' ? '正在修改' : '正在创建')
   const filename = status?.filename || '产物'
   const additions = Number(status?.additions || 0)
   const deletions = Number(status?.deletions || 0)
 
   return (
-    <div className="flex items-center gap-2 px-1 py-1 text-[13px] leading-5 text-slate-400">
+    <div className={`flex items-center gap-2 px-1 py-1 text-[13px] leading-5 text-slate-400 ${className}`}>
       <Loader2 size={14} className="shrink-0 animate-spin text-slate-400" />
       <span className="shrink-0">{action}</span>
       <span className="min-w-0 truncate font-medium text-[#3370ff]">{filename}</span>
       <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
       <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
+    </div>
+  )
+}
+
+function safeNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.max(0, number) : 0
+}
+
+function parseChangeStatsFromText(value) {
+  const text = String(value || '')
+  const match = text.match(/\+(\d+)\s*(?:\/|-)\s*(\d+)/)
+  if (!match) return { additions: null, deletions: null }
+  return { additions: safeNumber(match[1]), deletions: safeNumber(match[2]) }
+}
+
+function toolActionLabel(call) {
+  const name = String(call?.name || '').toLowerCase()
+  if (name.includes('diff_apply') || name.includes('write') || name.includes('repair') || name.includes('create')) {
+    return call?.status === 'completed' ? '已编辑' : call?.status === 'failed' ? '编辑失败' : '正在编辑'
+  }
+  if (name.includes('read') || name.includes('search') || name.includes('analyze')) {
+    return call?.status === 'completed' ? '已读取' : call?.status === 'failed' ? '读取失败' : '正在读取'
+  }
+  return call?.status === 'completed' ? '已使用工具' : call?.status === 'failed' ? '工具失败' : '正在使用工具'
+}
+
+function toolTargetLabel(call) {
+  return call?.artifact?.filename
+    || call?.artifact?.title
+    || call?.deployment?.artifactTitle
+    || call?.arguments?.filename
+    || call?.arguments?.target_filename
+    || call?.arguments?.title
+    || call?.summary
+    || call?.name
+    || 'tool'
+}
+
+function countBodyLines(value) {
+  const text = String(value || '')
+  return text.trim() ? text.split(/\r?\n/).length : 0
+}
+
+function formatToolDuration(ms) {
+  const value = Math.max(0, Number(ms || 0))
+  if (value < 1000) return `${Math.round(value)}ms`
+  const seconds = value / 1000
+  if (seconds < 10) return `${seconds.toFixed(1)}s`
+  return `${Math.round(seconds)}s`
+}
+
+function runningToolDuration(call, now) {
+  if (call.duration_ms != null) return call.duration_ms
+  const started = Date.parse(call.started_at || call.startedAt || '')
+  if (!Number.isNaN(started)) return Math.max(0, now - started)
+  return null
+}
+
+function toolChangeStats(call) {
+  const artifact = call?.artifact || {}
+  const args = call?.arguments || {}
+  const parsed = parseChangeStatsFromText(call?.summary || call?.error || '')
+  const contentLines = countBodyLines(
+    artifact.code
+      ?? artifact.content
+      ?? args.code
+      ?? args.content
+      ?? args.html
+      ?? args.diff
+      ?? '',
+  )
+  return {
+    additions: safeNumber(artifact.additions ?? artifact.stats?.additions ?? parsed.additions ?? contentLines),
+    deletions: safeNumber(artifact.deletions ?? artifact.stats?.deletions ?? parsed.deletions ?? 0),
+  }
+}
+
+function toolErrorLabel(call) {
+  const value = String(call?.error || call?.summary || '').trim()
+  return value.length > 64 ? `${value.slice(0, 64).trim()}...` : value
+}
+
+function ToolUseRows({ calls, className = '' }) {
+  const items = Array.isArray(calls) ? calls : []
+  const hasRunning = items.some(call => call?.status && call.status !== 'completed' && call.status !== 'failed')
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!hasRunning) return undefined
+    const timer = window.setInterval(() => setNow(Date.now()), 250)
+    return () => window.clearInterval(timer)
+  }, [hasRunning])
+
+  if (!items.length) return null
+  return (
+    <div className={`space-y-0.5 ${className}`}>
+      {items.map((call, index) => {
+        const failed = call.status === 'failed'
+        const running = !failed && call.status !== 'completed'
+        const { additions, deletions } = toolChangeStats(call)
+        const showStats = !failed && (additions > 0 || deletions > 0 || call.artifact)
+        const errorLabel = failed ? toolErrorLabel(call) : ''
+        const duration = running ? runningToolDuration(call, now) : call.duration_ms
+        return (
+          <div
+            key={call.id || `${call.name}-${index}`}
+            className={`flex max-w-full items-center gap-2 px-1 py-0.5 text-[13px] leading-5 ${failed ? 'text-red-500' : 'text-slate-400'}`}
+            title={failed ? call.error : call.summary}
+          >
+            {running ? (
+              <Loader2 size={14} className="shrink-0 animate-spin text-slate-400" />
+            ) : (
+              <Pencil size={14} className={`shrink-0 ${failed ? 'text-red-400' : 'text-slate-400'}`} />
+            )}
+            <span className="shrink-0 font-mono text-[12px] text-slate-400">{call.name || 'tool'}</span>
+            <span className="shrink-0 text-slate-300">·</span>
+            <span className="shrink-0">{toolActionLabel(call)}</span>
+            <span className={`min-w-0 truncate font-medium ${failed ? 'text-red-500' : 'text-[#3370ff]'}`}>
+              {toolTargetLabel(call)}
+            </span>
+            {showStats && (
+              <>
+                <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
+                <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
+              </>
+            )}
+            {errorLabel && (
+              <span className="min-w-0 truncate text-[12px] text-red-400">{errorLabel}</span>
+            )}
+            {duration != null && (
+              <span className="shrink-0 text-[11px] text-slate-300">{formatToolDuration(duration)}</span>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -71,28 +207,73 @@ function artifactItems(artifact) {
   return [artifact]
 }
 
-function artifactBody(artifact) {
-  return artifact.code || artifact.content || ''
-}
-
 function artifactIcon(type) {
   if (type === 'html') return Globe2
   if (type === 'file') return FileText
   return Code2
 }
 
-function artifactActionLabel(type) {
+function artifactIconFor(artifact) {
+  if (artifactLooksHtml(artifact)) return Globe2
+  return artifactIcon(artifact?.type)
+}
+
+function artifactActionLabelFor(artifact) {
+  if (artifactLooksHtml(artifact)) return '打开预览'
+  const type = artifact?.type
   if (type === 'diff') return '查看 Diff'
-  if (type === 'html') return '打开预览'
   if (type === 'file') return '查看附件'
   return '查看源码'
+}
+
+const SIMPLE_INLINE_CODE_MAX_LINES = 32
+const SIMPLE_INLINE_CODE_MAX_CHARS = 6000
+
+function codeArtifactIsSmall(artifact) {
+  const body = artifactBody(artifact).trim()
+  if (!body) return false
+  return body.length <= SIMPLE_INLINE_CODE_MAX_CHARS
+    && body.split(/\r?\n/).length <= SIMPLE_INLINE_CODE_MAX_LINES
+}
+
+function shouldShowInlineArtifact(artifact, message, messageContent = '') {
+  if (artifactLooksHtml(artifact)) return true
+  if (!message?.taskId) return true
+  const type = String(artifact?.type || '').toLowerCase()
+  if (type !== 'code') return true
+  const body = artifactBody(artifact)
+  if (contentContainsArtifactBody(messageContent, body)) return false
+  return codeArtifactIsSmall(artifact)
+}
+
+function visibleMessageContent(content) {
+  return String(content || '')
+    .split(/\r?\n/)
+    .filter(line => !/^\s*(?:Artifact:\s*)+`?[^`(]+`?\s*\(`?[^`)]+`?\)\s*$/i.test(line))
+    .join('\n')
+    .trim()
+}
+
+function normalizeCodeForCompare(value) {
+  return String(value || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(line => line.trimEnd())
+    .join('\n')
+    .trim()
+}
+
+function contentContainsArtifactBody(content, body) {
+  const normalizedBody = normalizeCodeForCompare(body)
+  if (normalizedBody.length < 24) return false
+  return normalizeCodeForCompare(content).includes(normalizedBody)
 }
 
 function downloadFilenameFor(artifact) {
   const explicit = (artifact.filename || '').trim()
   if (explicit) return explicit
   const base = (artifact.title || 'agenthub-artifact').trim() || 'agenthub-artifact'
-  if (artifact.type === 'html') {
+  if (artifactLooksHtml(artifact)) {
     return /\.html?$/i.test(base) ? base : `${base.replace(/\.[^./\\]+$/, '')}.html`
   }
   return base.includes('.') ? base : `${base}.txt`
@@ -101,7 +282,7 @@ function downloadFilenameFor(artifact) {
 function downloadArtifact(artifact) {
   const body = artifactBody(artifact)
   const filename = downloadFilenameFor(artifact)
-  const defaultMime = artifact.type === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'
+  const defaultMime = artifactLooksHtml(artifact) ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'
   const mimeType = artifact.mimeType || defaultMime
   const blob = artifact.encoding === 'base64'
     ? new Blob([Uint8Array.from(atob(body), char => char.charCodeAt(0))], { type: mimeType })
@@ -116,29 +297,69 @@ function downloadArtifact(artifact) {
   URL.revokeObjectURL(url)
 }
 
-function ArtifactCard({ artifact, onOpen }) {
-  const Icon = artifactIcon(artifact.type)
+function ArtifactCard({ artifact, onOpen, messageContent = '', hideDuplicateCodePreview = false }) {
+  const Icon = artifactIconFor(artifact)
   const body = artifactBody(artifact)
-  const isHtml = artifact.type === 'html'
-  const lines = body.split('\n').slice(0, 8)
-  const canDownload = artifact.type === 'file' || artifact.type === 'html'
+  const isHtml = artifactLooksHtml(artifact)
+  const isCode = artifact.type === 'code' && !isHtml
+  const displayType = isHtml ? 'html' : artifact.type
+  const title = artifact.filename || artifact.title || '未命名产物'
+  const bodyLines = body.split(/\r?\n/)
+  const showFullSmallCode = isCode && codeArtifactIsSmall(artifact)
+  const previewLineLimit = showFullSmallCode ? SIMPLE_INLINE_CODE_MAX_LINES : 8
+  const lines = bodyLines.slice(0, previewLineLimit)
+  const canDownload = artifact.type === 'file' || isHtml
+  const duplicateCodePreview = isCode && contentContainsArtifactBody(messageContent, body)
+
+  if (duplicateCodePreview) {
+    if (hideDuplicateCodePreview) return null
+    return (
+      <div className="flex min-w-[280px] max-w-full items-center justify-between gap-3 rounded-xl border border-[#dee0e3] bg-white px-4 py-2.5 shadow-sm">
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon size={14} className="shrink-0 text-slate-500" />
+          <span className="truncate text-[12px] font-medium text-slate-600">{title}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            onClick={onOpen}
+            className="flex items-center gap-1.5 text-[12px] font-medium text-[#3370ff] transition-colors hover:text-[#2860e1]"
+            title="查看源码"
+          >
+            <Maximize2 size={12} />
+            查看
+          </button>
+          {body && (
+            <CopyButton
+              text={body}
+              variant="compact"
+              label="复制"
+              title="复制代码"
+              size={12}
+            />
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="bg-[#f8f9fb] border border-[#dee0e3] rounded-xl overflow-hidden shadow-sm min-w-[320px] max-w-full">
       <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#dee0e3] bg-white/60">
         <div className="flex items-center gap-2 min-w-0">
           <Icon size={14} className="text-slate-500 shrink-0" />
-          <span className="text-[12px] font-medium text-slate-600 truncate">{artifact.title || '未命名产物'}</span>
+          <span className="text-[12px] font-medium text-slate-600 truncate">{title}</span>
         </div>
-        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 uppercase font-medium shrink-0 ml-2">
-          {artifact.type}
-        </span>
+        {!isCode && (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 uppercase font-medium shrink-0 ml-2">
+            {displayType}
+          </span>
+        )}
       </div>
 
       {isHtml ? (
         <HtmlThumbnail code={body} title={artifact.title} onClick={onOpen} />
       ) : (
-        <pre className="px-4 py-3 text-[12px] text-slate-500 font-mono leading-5 overflow-hidden max-h-[140px] select-none">
+        <pre className={`px-4 py-3 text-[12px] text-slate-500 font-mono leading-5 overflow-hidden ${showFullSmallCode ? 'max-h-[720px]' : 'max-h-[140px]'} select-none`}>
           {body ? (
             <>
               {lines.map((line, i) => (
@@ -147,7 +368,7 @@ function ArtifactCard({ artifact, onOpen }) {
                   <span className="truncate">{line || ' '}</span>
                 </div>
               ))}
-              {body.split('\n').length > 8 && <span className="text-slate-400">...</span>}
+              {bodyLines.length > previewLineLimit && <span className="text-slate-400">...</span>}
             </>
           ) : (
             <span className="text-slate-400">附件内容将在详情中显示</span>
@@ -161,7 +382,7 @@ function ArtifactCard({ artifact, onOpen }) {
           className="flex items-center gap-1.5 text-[12px] text-[#3370ff] hover:text-[#2860e1] font-medium transition-colors"
         >
           <Maximize2 size={12} />
-          {artifactActionLabel(artifact.type)}
+          {artifactActionLabelFor(artifact)}
         </button>
         {body && (
           <CopyButton
@@ -181,7 +402,7 @@ function ArtifactCard({ artifact, onOpen }) {
             下载
           </button>
         )}
-        <span className="text-[11px] text-slate-400 truncate">{artifact.filename || ''}</span>
+        {!isCode && <span className="text-[11px] text-slate-400 truncate">{artifact.filename || ''}</span>}
       </div>
     </div>
   )
@@ -189,7 +410,7 @@ function ArtifactCard({ artifact, onOpen }) {
 
 function messagePlainText(message) {
   return [
-    message?.content || '',
+    visibleMessageContent(message?.content),
     ...(artifactItems(message?.artifact).map(item => artifactBody(item))),
   ].filter(Boolean).join('\n\n')
 }
@@ -346,6 +567,20 @@ function statusBadgeClass(status) {
   return 'bg-[#9A938B]'
 }
 
+function transcriptStatusLabel(status, streaming) {
+  if (streaming || status === 'running') return '正在执行'
+  if (status === 'failed') return '失败'
+  if (status === 'blocked') return '受阻'
+  return '已处理'
+}
+
+function transcriptStatusClass(status, streaming) {
+  if (streaming || status === 'running') return 'text-[#C96442]'
+  if (status === 'failed') return 'text-[#C2554D]'
+  if (status === 'blocked') return 'text-[#C08A2D]'
+  return 'text-[#9A938B]'
+}
+
 function agentTaskRole(message) {
   if (message.taskTitle) return message.taskTitle
   if (message.taskId) return message.taskId
@@ -358,19 +593,22 @@ function MessageBubble({
   defaultCollapsed = false,
   onOpenArtifact,
   onOpenPreview,
+  availableArtifacts = [],
   onReply,
   onTogglePin,
   onRegenerate,
   onJumpToMessage,
 }) {
   const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned, streaming: messageStreaming } = message
+  const visibleContent = visibleMessageContent(content)
   const artifacts = artifactItems(artifact)
+  const toolCalls = Array.isArray(message.meta?.tool_calls) ? message.meta.tool_calls : []
   const kind = message.kind || 'message'
   const isTaskPlan = kind === 'task_plan'
   const isNote = kind === 'note'
   const [collapsed, setCollapsed] = useState(Boolean(defaultCollapsed))
   // Reasoning is mid-stream when we have think text but the visible body has not started yet.
-  const reasoningStreaming = !isUser && !content && Boolean(reasoning)
+  const reasoningStreaming = !isUser && !visibleContent && Boolean(reasoning)
 
   useEffect(() => {
     setCollapsed(Boolean(defaultCollapsed))
@@ -389,42 +627,48 @@ function MessageBubble({
     return (
       <div id={`message-${message.id}`} className={`px-6 ${isInline ? 'py-1' : 'py-2.5'} scroll-mt-20`}>
         <div className="mx-auto w-full max-w-[840px]">
-          <PMNoteCard message={message} />
+          <PMNoteCard
+            message={message}
+            onOpenArtifact={onOpenArtifact}
+            availableArtifacts={availableArtifacts}
+          />
         </div>
       </div>
     )
   }
 
   if (!isUser) {
-    const collapsePreview = (content || reasoning || '').replace(/\s+/g, ' ').trim()
+    const collapsePreview = (visibleContent || reasoning || '').replace(/\s+/g, ' ').trim()
     const displaySender = isNote ? 'PM 调度器' : sender
     const displayAvatar = isNote ? '🤖' : avatar
     const visualKey = agentVisualKey(isNote ? 'PM 调度器' : sender)
-    const status = inferMessageStatus({ content, taskStatus, artifact, deployment, reasoningStreaming, messageStreaming })
+    const status = inferMessageStatus({ content: visibleContent, taskStatus, artifact, deployment, reasoningStreaming, messageStreaming })
     const role = isNote ? '调度与复盘' : agentTaskRole(message)
     const streaming = status === 'running'
     const canToggle = Boolean(foldable || defaultCollapsed)
     const showCollapsedBody = canToggle && collapsed
     const foldBody = (
       <>
+        <ToolUseRows calls={toolCalls} className={visibleContent || reasoning ? 'mb-1.5' : ''} />
+
         {(reasoning || reasoningStreaming) && (
           <ReasoningPanel reasoning={reasoning} streaming={reasoningStreaming} />
         )}
 
         {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={false} onJump={onJumpToMessage} />}
 
-        {content && (
+        {visibleContent && (
           <div className="text-[#1F1D1B]">
-            <MarkdownMessage content={content} isUser={false} />
+            <MarkdownMessage content={visibleContent} isUser={false} />
           </div>
         )}
       </>
     )
 
     return (
-      <div id={`message-${message.id}`} className="group/message px-6 py-2.5 scroll-mt-20">
+      <div id={`message-${message.id}`} className="group/message px-6 py-3 scroll-mt-20">
         <div className="mx-auto flex w-full max-w-[840px] items-start gap-2.5">
-          <div className="relative mt-0.5 h-8 w-8 shrink-0">
+          <div className="relative mt-3 h-8 w-8 shrink-0">
             <span
               className="flex h-8 w-8 items-center justify-center rounded-full border border-[#ECE9E4] text-[17px]"
               style={{ backgroundColor: AGENT_AVATAR_BG[visualKey] }}
@@ -434,70 +678,94 @@ function MessageBubble({
             <span className={`absolute -bottom-0.5 -right-0.5 h-[11px] w-[11px] rounded-full border-2 border-[#FAFAF9] ${statusBadgeClass(status)}`} />
           </div>
 
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="mt-px flex items-center gap-1.5 text-[12px] font-semibold text-[#6B6660]">
-              <span>{displaySender}</span>
-              {role && (
-                <>
-                  <span className="font-normal text-[#9A938B]">·</span>
-                  <span className="min-w-0 truncate font-normal text-[#9A938B]">{role}</span>
-                </>
-              )}
+          <div className="min-w-0 flex-1 border-t border-[#E8E3DD] pt-2.5">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={!canToggle}
+                onClick={() => canToggle && setCollapsed(value => !value)}
+                className={`flex min-w-0 items-center gap-1.5 text-left text-[12px] leading-5 ${canToggle ? 'cursor-pointer hover:text-[#6B6660]' : 'cursor-default'}`}
+                title={showCollapsedBody ? collapsePreview : undefined}
+              >
+                {streaming && <Loader2 size={13} className="shrink-0 animate-spin text-[#C96442]" />}
+                <span className={`shrink-0 font-medium ${transcriptStatusClass(status, streaming)}`}>
+                  {transcriptStatusLabel(status, streaming)}
+                </span>
+                <span className="shrink-0 text-[#9A938B]">·</span>
+                <span className="min-w-0 truncate font-medium text-[#6B6660]">{displaySender}</span>
+                {role && (
+                  <>
+                    <span className="font-normal text-[#9A938B]">·</span>
+                    <span className="min-w-0 truncate font-normal text-[#9A938B]">{role}</span>
+                  </>
+                )}
+                {canToggle && (
+                  showCollapsedBody
+                    ? <ChevronRight size={13} className="shrink-0 text-[#9A938B]" />
+                    : <ChevronDown size={13} className="shrink-0 text-[#9A938B]" />
+                )}
+              </button>
+
+              <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
+                {!showCollapsedBody && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onReply?.(message)}
+                      className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
+                      title="回复"
+                    >
+                      <Quote size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTogglePin?.(message)}
+                      className={`rounded-md p-1 hover:bg-[#F6F4F1] ${pinned ? 'text-[#1F1D1B]' : 'text-[#9A938B] hover:text-[#6B6660]'}`}
+                      title={pinned ? '取消 Pin' : 'Pin'}
+                    >
+                      {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                    </button>
+                    {!isNote && (
+                      <button
+                        type="button"
+                        onClick={() => onRegenerate?.(message)}
+                        className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
+                        title="重新生成"
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    )}
+                    <CopyButton text={() => messagePlainText(message)} title="复制消息" />
+                  </>
+                )}
+              </div>
             </div>
 
-            <AgentFoldCard
-              collapsed={showCollapsedBody}
-              status={status}
-              preview={collapsePreview}
-              streaming={streaming}
-              canToggle={canToggle}
-              onToggle={() => setCollapsed(value => !value)}
-            >
-              {!showCollapsedBody && foldBody}
-            </AgentFoldCard>
-
-            {!showCollapsedBody && (
-              <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100">
-                <button
-                  type="button"
-                  onClick={() => onReply?.(message)}
-                  className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
-                  title="回复"
-                >
-                  <Quote size={13} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onTogglePin?.(message)}
-                  className={`rounded-md p-1 hover:bg-[#F6F4F1] ${pinned ? 'text-[#1F1D1B]' : 'text-[#9A938B] hover:text-[#6B6660]'}`}
-                  title={pinned ? '取消 Pin' : 'Pin'}
-                >
-                  {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-                </button>
-                {!isNote && (
-                  <button
-                    type="button"
-                    onClick={() => onRegenerate?.(message)}
-                    className="rounded-md p-1 text-[#9A938B] hover:bg-[#F6F4F1] hover:text-[#6B6660]"
-                    title="重新生成"
-                  >
-                    <RotateCcw size={13} />
-                  </button>
+            {showCollapsedBody ? (
+              <button
+                type="button"
+                onClick={() => setCollapsed(false)}
+                className="block max-w-full truncate py-1 text-left text-[13px] text-[#9A938B] hover:text-[#6B6660]"
+              >
+                {collapsePreview || (streaming ? '等待输出...' : '暂无预览')}
+              </button>
+            ) : (
+              <div className="space-y-2 text-[15px] leading-7">
+                {foldBody}
+                {taskStatus && <TaskStatusCard status={taskStatus} />}
+                {artifacts.filter(item => shouldShowInlineArtifact(item, message, visibleContent)).map((item, index) => (
+                  <ArtifactCard
+                    key={item.id || `${item.title || item.type}-${index}`}
+                    artifact={item}
+                    messageContent={visibleContent}
+                    hideDuplicateCodePreview={Boolean(message.taskId)}
+                    onOpen={() => onOpenArtifact(item)}
+                  />
+                ))}
+                {deployment && !(deployment.inline || !deployment.url) && (
+                  <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />
                 )}
-                <CopyButton text={() => messagePlainText(message)} title="复制消息" />
               </div>
-            )}
-
-            {!showCollapsedBody && taskStatus && <TaskStatusCard status={taskStatus} />}
-            {!showCollapsedBody && artifacts.map((item, index) => (
-              <ArtifactCard
-                key={item.id || `${item.title || item.type}-${index}`}
-                artifact={item}
-                onOpen={() => onOpenArtifact(item)}
-              />
-            ))}
-            {!showCollapsedBody && deployment && !(deployment.inline || !deployment.url) && (
-              <DeploymentCard deployment={deployment} onOpen={() => onOpenPreview(deployment)} />
             )}
           </div>
         </div>
@@ -548,17 +816,20 @@ function MessageBubble({
 
           {replySnapshot && <ReplyPreview snapshot={replySnapshot} isUser={isUser} onJump={onJumpToMessage} />}
 
-          {content && (
+          {visibleContent && (
             <div className="rounded-[14px] bg-[#ECEAE6] px-3.5 py-2.5 text-[14px] leading-6 text-[#1F1D1B]">
-              <MarkdownMessage content={content} isUser={isUser} />
+              <MarkdownMessage content={visibleContent} isUser={isUser} />
             </div>
           )}
 
+          <ToolUseRows calls={toolCalls} className={visibleContent ? 'self-stretch' : ''} />
           {taskStatus && <TaskStatusCard status={taskStatus} />}
-          {artifacts.map((item, index) => (
+          {artifacts.filter(item => shouldShowInlineArtifact(item, message, visibleContent)).map((item, index) => (
             <ArtifactCard
               key={item.id || `${item.title || item.type}-${index}`}
               artifact={item}
+              messageContent={visibleContent}
+              hideDuplicateCodePreview={Boolean(message.taskId)}
               onOpen={() => onOpenArtifact(item)}
             />
           ))}
