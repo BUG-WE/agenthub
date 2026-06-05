@@ -3,7 +3,7 @@ import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
 import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
-import { artifactLooksHtml } from './artifacts/artifactUtils'
+import { artifactIsBinaryAttachment, artifactLooksHtml } from './artifacts/artifactUtils'
 import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, regenerateMessage, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessage, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
@@ -829,7 +829,7 @@ export default function App() {
 
   const handleOpenArtifact = (artifact) => {
     setPatchError(null)
-    setDrawerInitialTab(artifactLooksHtml(artifact) ? 'preview' : 'editor')
+    setDrawerInitialTab(artifactLooksHtml(artifact) || artifactIsBinaryAttachment(artifact) ? 'preview' : 'editor')
     setDrawerArtifact(artifact)
   }
 
@@ -880,7 +880,7 @@ export default function App() {
         if (normalized.artifact) {
           const patched = iterArtifactItems(normalized.artifact)[0]
           if (patched) {
-            setDrawerInitialTab(artifactLooksHtml(patched) ? 'preview' : 'editor')
+            setDrawerInitialTab(artifactLooksHtml(patched) || artifactIsBinaryAttachment(patched) ? 'preview' : 'editor')
             setDrawerArtifact({ ...patched, messageId: normalized.id })
           }
         }
@@ -981,7 +981,7 @@ export default function App() {
         ? normalized.artifact.items.find(item => sameArtifactItem(item, updated))
         : normalized.artifact
       if (refreshedArtifact) {
-        setDrawerInitialTab(artifactLooksHtml(refreshedArtifact) ? 'preview' : 'editor')
+        setDrawerInitialTab(artifactLooksHtml(refreshedArtifact) || artifactIsBinaryAttachment(refreshedArtifact) ? 'preview' : 'editor')
         setDrawerArtifact(refreshedArtifact)
       }
     } catch (err) {

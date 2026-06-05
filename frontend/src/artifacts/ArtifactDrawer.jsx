@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, FileCode2, FileText, Monitor, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, FileCode2, FileText, Monitor, X } from 'lucide-react'
 import HtmlPreview from './HtmlPreview'
 import DiffPreview from './DiffPreview'
-import { artifactBody, artifactLooksDiff, artifactLooksHtml } from './artifactUtils'
+import { artifactBody, artifactIsBinaryAttachment, artifactPresentationPreview, artifactSizeLabel, artifactLooksDiff, artifactLooksHtml } from './artifactUtils'
 import CopyButton from '../components/CopyButton'
 
 function artifactLabel(artifact) {
@@ -26,6 +26,65 @@ function downloadArtifact(artifact, body) {
   link.click()
   link.remove()
   URL.revokeObjectURL(url)
+}
+
+function PresentationPreview({ artifact, preview }) {
+  const [pageIndex, setPageIndex] = useState(0)
+  const pages = preview?.pages || []
+  const page = pages[pageIndex] || pages[0]
+  const pageCount = preview?.pageCount || pages.length
+
+  useEffect(() => {
+    setPageIndex(0)
+  }, [artifact?.id])
+
+  if (!page) return null
+
+  const go = (delta) => {
+    setPageIndex(current => {
+      const next = current + delta
+      if (next < 0) return 0
+      if (next >= pages.length) return pages.length - 1
+      return next
+    })
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-slate-100">
+      <div className="flex min-h-0 flex-1 items-center justify-center p-5">
+        <div className="max-h-full w-full overflow-hidden rounded-xl border border-[#dee0e3] bg-white shadow-sm">
+          <img
+            src={`data:${page.mimeType || 'image/png'};base64,${page.content}`}
+            alt={`${artifact?.filename || artifact?.title || 'presentation'} slide ${pageIndex + 1}`}
+            className="block aspect-video h-auto max-h-full w-full object-contain"
+          />
+        </div>
+      </div>
+      <div className="flex items-center justify-between border-t border-[#dee0e3] bg-white px-4 py-3">
+        <button
+          type="button"
+          onClick={() => go(-1)}
+          disabled={pageIndex <= 0}
+          className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ChevronLeft size={14} />
+          上一页
+        </button>
+        <div className="text-[12px] text-slate-500">
+          {pageIndex + 1} / {pageCount}
+        </div>
+        <button
+          type="button"
+          onClick={() => go(1)}
+          disabled={pageIndex >= pages.length - 1}
+          className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          下一页
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    </div>
+  )
 }
 
 function PreviewPane({ artifact, code, applyContext }) {
@@ -58,6 +117,13 @@ function PreviewPane({ artifact, code, applyContext }) {
   }
 
   if (artifact?.type === 'file') {
+    const binary = artifactIsBinaryAttachment(artifact)
+    const sizeLabel = artifactSizeLabel(artifact)
+    const presentationPreview = artifactPresentationPreview(artifact)
+    if (presentationPreview) {
+      return <PresentationPreview artifact={artifact} preview={presentationPreview} />
+    }
+    const previewReason = artifact?.preview?.status === 'unavailable' ? artifact.preview.reason : ''
     return (
       <div className="w-full h-full overflow-auto p-6">
         <div className="flex items-center justify-between gap-3 mb-4">
@@ -73,9 +139,24 @@ function PreviewPane({ artifact, code, applyContext }) {
             下载
           </button>
         </div>
-        {artifact.encoding === 'base64' ? (
-          <div className="text-sm text-slate-500 bg-slate-50 border border-[#dee0e3] rounded-lg p-4">
-            这是 Base64 附件，可直接下载查看。
+        {binary ? (
+          <div className="rounded-xl border border-[#dee0e3] bg-slate-50 p-5">
+            <div className="flex items-start gap-3">
+              <FileText size={24} className="mt-0.5 shrink-0 text-slate-400" />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-slate-700 truncate">
+                  {artifact.filename || artifact.title || '附件'}
+                </div>
+                <div className="mt-1 flex flex-wrap gap-2 text-[12px] text-slate-500">
+                  {artifact.language && <span>{artifact.language}</span>}
+                  {sizeLabel && <span>{sizeLabel}</span>}
+                  {artifact.mimeType && <span>{artifact.mimeType}</span>}
+                </div>
+                <p className="mt-3 text-[13px] leading-6 text-slate-500">
+                  {previewReason || '这是二进制附件，内容不在对话中展开。请下载后用本地应用查看。'}
+                </p>
+              </div>
+            </div>
           </div>
         ) : (
           <pre className="text-[12px] text-slate-600 font-mono leading-6 whitespace-pre-wrap bg-slate-50 border border-[#dee0e3] rounded-lg p-4">
@@ -99,6 +180,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
   const [code, setCode] = useState(artifactBody(artifact))
   const codeRef = useRef(null)
   const open = Boolean(artifact)
+  const isBinary = artifactIsBinaryAttachment(shown)
 
   // Keep the last artifact mounted during the slide-out animation so its
   // content does not flash empty while the panel closes.
@@ -108,7 +190,7 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
 
   useEffect(() => {
     setCode(artifactBody(shown))
-    setTab(initialTab)
+    setTab(artifactIsBinaryAttachment(shown) ? 'preview' : initialTab)
   }, [shown, initialTab])
 
   const handleSave = () => {
@@ -158,17 +240,19 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
             <Monitor size={13} />
             预览
           </button>
-          <button
-            onClick={() => setTab('editor')}
-            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-md text-[12px] font-medium transition-all ${
-              tab === 'editor'
-                ? 'bg-white text-slate-800 shadow-sm'
-                : 'text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            <FileCode2 size={13} />
-            编辑
-          </button>
+          {!isBinary && (
+            <button
+              onClick={() => setTab('editor')}
+              className={`flex items-center gap-1.5 px-4 py-1.5 rounded-md text-[12px] font-medium transition-all ${
+                tab === 'editor'
+                  ? 'bg-white text-slate-800 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <FileCode2 size={13} />
+              编辑
+            </button>
+          )}
         </div>
       </div>
 

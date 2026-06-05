@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowDown,
   Bot,
   CalendarDays,
   Check,
@@ -46,13 +47,17 @@ function StatusDot({ status }) {
 
 function TypingSkeleton() {
   return (
-    <div className="flex gap-3 px-6 py-3">
-      <div className="w-8 h-8 rounded-lg bg-slate-100 shrink-0 animate-pulse" />
-      <div className="space-y-2.5 flex-1 max-w-[60%]">
-        <div className="h-3 bg-slate-100 rounded-full w-24 animate-pulse" />
-        <div className="h-3 bg-slate-100 rounded-full w-full animate-pulse" />
-        <div className="h-3 bg-slate-100 rounded-full w-3/4 animate-pulse" />
-        <div className="h-3 bg-slate-100 rounded-full w-1/2 animate-pulse" />
+    <div className="px-6 py-3">
+      <div className="mx-auto flex w-full max-w-[840px] items-start gap-2.5">
+        <div className="mt-3 h-8 w-8 shrink-0 animate-pulse rounded-full border border-[#ECE9E4] bg-slate-100" />
+        <div className="min-w-0 flex-1 border-t border-[#E8E3DD] pt-3">
+          <div className="w-full max-w-[520px] space-y-2.5">
+            <div className="h-3 w-24 animate-pulse rounded-full bg-slate-100" />
+            <div className="h-3 w-full animate-pulse rounded-full bg-slate-100" />
+            <div className="h-3 w-3/4 animate-pulse rounded-full bg-slate-100" />
+            <div className="h-3 w-1/2 animate-pulse rounded-full bg-slate-100" />
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -86,7 +91,7 @@ const MessageList = memo(function MessageList({
     <div
       ref={messagesScrollRef}
       onScroll={onScroll}
-      className="flex-1 overflow-y-auto py-4 space-y-0.5"
+      className="h-full overflow-y-auto py-4 space-y-0.5"
     >
       {messageCount === 0 ? (
         <div className="flex items-center justify-center h-full">
@@ -747,20 +752,76 @@ export default function ChatPanel({
   const [searching, setSearching] = useState(false)
   const [highlightedMessageId, setHighlightedMessageId] = useState(null)
   const [expandedMessageIds, setExpandedMessageIds] = useState(() => new Set())
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const inputRef = useRef(null)
   const messagesScrollRef = useRef(null)
   const shouldAutoScrollRef = useRef(true)
+  const programmaticScrollRef = useRef(false)
+  const scrollSettleFrameRef = useRef(null)
+  const scrollSettleTimerRef = useRef(null)
   const bottomRef = useRef(null)
 
-  useEffect(() => {
-    if (!shouldAutoScrollRef.current) return
+  const cancelBottomSettle = useCallback(() => {
+    if (scrollSettleFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollSettleFrameRef.current)
+      scrollSettleFrameRef.current = null
+    }
+    if (scrollSettleTimerRef.current !== null) {
+      window.clearTimeout(scrollSettleTimerRef.current)
+      scrollSettleTimerRef.current = null
+    }
+  }, [])
+
+  const settleScrollToBottom = useCallback((duration = 900) => {
+    cancelBottomSettle()
+    const startedAt = window.performance.now()
+    let lastScrollHeight = -1
+    let stableFrames = 0
+
+    const tick = (now) => {
+      const container = messagesScrollRef.current
+      if (!container || !shouldAutoScrollRef.current) {
+        programmaticScrollRef.current = false
+        scrollSettleFrameRef.current = null
+        return
+      }
+
+      container.scrollTop = container.scrollHeight
+      const nearBottom = isNearScrollBottom(container, 4)
+      const stableHeight = container.scrollHeight === lastScrollHeight
+      stableFrames = nearBottom && stableHeight ? stableFrames + 1 : 0
+      lastScrollHeight = container.scrollHeight
+
+      if (stableFrames >= 3 || now - startedAt > duration) {
+        programmaticScrollRef.current = false
+        setShowScrollToBottom(!nearBottom)
+        scrollSettleFrameRef.current = null
+        return
+      }
+
+      scrollSettleFrameRef.current = window.requestAnimationFrame(tick)
+    }
+
+    scrollSettleFrameRef.current = window.requestAnimationFrame(tick)
+  }, [cancelBottomSettle])
+
+  const scrollToBottom = useCallback((behavior = 'smooth') => {
+    cancelBottomSettle()
     const container = messagesScrollRef.current
     if (!container) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+      bottomRef.current?.scrollIntoView({ behavior })
       return
     }
-    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
-  }, [session?.messages])
+    shouldAutoScrollRef.current = true
+    programmaticScrollRef.current = true
+    setShowScrollToBottom(false)
+    container.scrollTo({ top: container.scrollHeight, behavior })
+    if (behavior === 'smooth') {
+      scrollSettleTimerRef.current = window.setTimeout(() => settleScrollToBottom(), 220)
+    } else {
+      settleScrollToBottom()
+    }
+  }, [cancelBottomSettle, settleScrollToBottom])
 
   // Drop the pending attachment tray when the user switches sessions —
   // otherwise we'd silently send last session's files to the next chat.
@@ -777,7 +838,15 @@ export default function ChatPanel({
     setHighlightedMessageId(null)
     setExpandedMessageIds(new Set())
     shouldAutoScrollRef.current = true
+    setShowScrollToBottom(false)
   }, [session?.id])
+
+  useEffect(() => {
+    if (!shouldAutoScrollRef.current) return
+    window.requestAnimationFrame(() => scrollToBottom('auto'))
+  }, [session?.id, session?.messages, session?.task_status, scrollToBottom])
+
+  useEffect(() => () => cancelBottomSettle(), [cancelBottomSettle])
 
   const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
 
@@ -806,6 +875,8 @@ export default function ChatPanel({
 
   const handleSend = () => {
     if (!canSend) return
+    shouldAutoScrollRef.current = true
+    setShowScrollToBottom(false)
     onSend(input.trim(), null, attachments, {
       replyToMessageId: replyTarget?.id,
     })
@@ -817,12 +888,14 @@ export default function ChatPanel({
 
   const jumpToMessage = useCallback((messageId) => {
     if (!messageId) return
+    cancelBottomSettle()
     setExpandedMessageIds(prev => {
       const next = new Set(prev)
       next.add(messageId)
       return next
     })
     shouldAutoScrollRef.current = false
+    setShowScrollToBottom(true)
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         const container = messagesScrollRef.current
@@ -841,7 +914,13 @@ export default function ChatPanel({
   const handleMessagesScroll = useCallback(() => {
     const container = messagesScrollRef.current
     if (!container) return
-    shouldAutoScrollRef.current = isNearScrollBottom(container)
+    const nearBottom = isNearScrollBottom(container)
+    if (programmaticScrollRef.current) {
+      if (nearBottom) setShowScrollToBottom(false)
+      return
+    }
+    shouldAutoScrollRef.current = nearBottom
+    setShowScrollToBottom(!nearBottom)
   }, [])
 
   const handleReplyMessage = useCallback((message) => {
@@ -1148,24 +1227,37 @@ export default function ChatPanel({
           </div>
         )}
 
-        <MessageList
-          messageCount={session.messages.length}
-          messageViewModels={messageViewModels}
-          highlightedMessageId={highlightedMessageId}
-          planWorkerMessageIds={planWorkerMessageIds}
-          expandedMessageIds={expandedMessageIds}
-          showSkeleton={showSkeleton}
-          messagesScrollRef={messagesScrollRef}
-          bottomRef={bottomRef}
-          onScroll={handleMessagesScroll}
-          onOpenArtifact={onOpenArtifact}
-          onOpenPreview={onOpenPreview}
-          sessionArtifacts={sessionArtifacts}
-          onReply={handleReplyMessage}
-          onTogglePin={onTogglePinMessage}
-          onRegenerate={onRegenerateMessage}
-          onJumpToMessage={jumpToMessage}
-        />
+        <div className="relative min-h-0 flex-1">
+          <MessageList
+            messageCount={session.messages.length}
+            messageViewModels={messageViewModels}
+            highlightedMessageId={highlightedMessageId}
+            planWorkerMessageIds={planWorkerMessageIds}
+            expandedMessageIds={expandedMessageIds}
+            showSkeleton={showSkeleton}
+            messagesScrollRef={messagesScrollRef}
+            bottomRef={bottomRef}
+            onScroll={handleMessagesScroll}
+            onOpenArtifact={onOpenArtifact}
+            onOpenPreview={onOpenPreview}
+            sessionArtifacts={sessionArtifacts}
+            onReply={handleReplyMessage}
+            onTogglePin={onTogglePinMessage}
+            onRegenerate={onRegenerateMessage}
+            onJumpToMessage={jumpToMessage}
+          />
+          {showScrollToBottom && (
+            <button
+              type="button"
+              onClick={() => scrollToBottom('smooth')}
+              className="absolute bottom-4 left-1/2 z-20 flex h-11 w-11 -translate-x-1/2 items-center justify-center rounded-full border border-[#E4DED6] bg-white text-[#1F1D1B] shadow-[0_8px_24px_rgba(31,29,27,0.14)] transition hover:-translate-y-0.5 hover:border-[#3370ff] hover:text-[#3370ff] focus:outline-none focus:ring-2 focus:ring-[#3370ff]/20"
+              title="滚动到底部"
+              aria-label="滚动到底部"
+            >
+              <ArrowDown size={21} strokeWidth={1.9} />
+            </button>
+          )}
+        </div>
 
         {/* ── Input bar ──────────────────────────────────────────────────────── */}
         <div className="px-4 py-3 bg-white border-t border-[#dee0e3] shrink-0">

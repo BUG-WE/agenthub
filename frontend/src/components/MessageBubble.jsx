@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pencil, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
-import { artifactBody, artifactLooksHtml } from '../artifacts/artifactUtils'
+import { artifactBody, artifactIsBinaryAttachment, artifactPresentationPreview, artifactSizeLabel, artifactLooksHtml } from '../artifacts/artifactUtils'
 import CopyButton from './CopyButton'
 import PMNoteCard, { canRenderPMNote } from './PMNoteCard'
 import ReasoningPanel from './ReasoningPanel'
@@ -79,6 +79,11 @@ function parseChangeStatsFromText(value) {
 
 function toolActionLabel(call) {
   const name = String(call?.name || '').toLowerCase()
+  const artifact = call?.artifact || null
+  const isBinary = artifactIsBinaryAttachment(artifact)
+  if (isBinary && (name.includes('create') || name.includes('write'))) {
+    return call?.status === 'completed' ? '已生成' : call?.status === 'failed' ? '生成失败' : '正在生成'
+  }
   if (name.includes('diff_apply') || name.includes('write') || name.includes('repair') || name.includes('create')) {
     return call?.status === 'completed' ? '已编辑' : call?.status === 'failed' ? '编辑失败' : '正在编辑'
   }
@@ -122,6 +127,9 @@ function runningToolDuration(call, now) {
 
 function toolChangeStats(call) {
   const artifact = call?.artifact || {}
+  if (artifactIsBinaryAttachment(artifact)) {
+    return { additions: 0, deletions: 0 }
+  }
   const args = call?.arguments || {}
   const parsed = parseChangeStatsFromText(call?.summary || call?.error || '')
   const contentLines = countBodyLines(
@@ -162,7 +170,7 @@ function ToolUseRows({ calls, className = '' }) {
         const failed = call.status === 'failed'
         const running = !failed && call.status !== 'completed'
         const { additions, deletions } = toolChangeStats(call)
-        const showStats = !failed && (additions > 0 || deletions > 0 || call.artifact)
+        const showStats = !failed && (additions > 0 || deletions > 0)
         const errorLabel = failed ? toolErrorLabel(call) : ''
         const duration = running ? runningToolDuration(call, now) : call.duration_ms
         return (
@@ -238,6 +246,7 @@ function codeArtifactIsSmall(artifact) {
 
 function shouldShowInlineArtifact(artifact, message, messageContent = '') {
   if (artifactLooksHtml(artifact)) return true
+  if (artifactIsBinaryAttachment(artifact)) return true
   if (!message?.taskId) return true
   const type = String(artifact?.type || '').toLowerCase()
   if (type !== 'code') return true
@@ -301,9 +310,12 @@ function ArtifactCard({ artifact, onOpen, messageContent = '', hideDuplicateCode
   const Icon = artifactIconFor(artifact)
   const body = artifactBody(artifact)
   const isHtml = artifactLooksHtml(artifact)
+  const isBinary = artifactIsBinaryAttachment(artifact)
+  const presentationPreview = artifactPresentationPreview(artifact)
   const isCode = artifact.type === 'code' && !isHtml
   const displayType = isHtml ? 'html' : artifact.type
   const title = artifact.filename || artifact.title || '未命名产物'
+  const sizeLabel = artifactSizeLabel(artifact)
   const bodyLines = body.split(/\r?\n/)
   const showFullSmallCode = isCode && codeArtifactIsSmall(artifact)
   const previewLineLimit = showFullSmallCode ? SIMPLE_INLINE_CODE_MAX_LINES : 8
@@ -358,6 +370,42 @@ function ArtifactCard({ artifact, onOpen, messageContent = '', hideDuplicateCode
 
       {isHtml ? (
         <HtmlThumbnail code={body} title={artifact.title} onClick={onOpen} />
+      ) : presentationPreview ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          className="block w-full bg-slate-100 p-3 text-left transition-colors hover:bg-slate-50"
+        >
+          <div className="overflow-hidden rounded-lg border border-[#dee0e3] bg-white shadow-sm">
+            <img
+              src={`data:${presentationPreview.pages[0].mimeType || 'image/png'};base64,${presentationPreview.pages[0].content}`}
+              alt={`${title} slide 1`}
+              className="block aspect-video w-full object-contain"
+            />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{presentationPreview.pageCount || presentationPreview.pages.length} 页预览</span>
+            <span className="font-medium text-[#3370ff]">打开预览</span>
+          </div>
+        </button>
+      ) : isBinary ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition-colors hover:bg-white/70"
+        >
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-slate-700 truncate">{title}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+              <span>{displayType || 'file'}</span>
+              {artifact.language && <span>{artifact.language}</span>}
+              {sizeLabel && <span>{sizeLabel}</span>}
+            </div>
+          </div>
+          <span className="shrink-0 rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-[#3370ff] shadow-sm">
+            查看附件
+          </span>
+        </button>
       ) : (
         <pre className={`px-4 py-3 text-[12px] text-slate-500 font-mono leading-5 overflow-hidden ${showFullSmallCode ? 'max-h-[720px]' : 'max-h-[140px]'} select-none`}>
           {body ? (
@@ -384,7 +432,7 @@ function ArtifactCard({ artifact, onOpen, messageContent = '', hideDuplicateCode
           <Maximize2 size={12} />
           {artifactActionLabelFor(artifact)}
         </button>
-        {body && (
+        {body && !isBinary && (
           <CopyButton
             text={body}
             variant="compact"
@@ -402,7 +450,7 @@ function ArtifactCard({ artifact, onOpen, messageContent = '', hideDuplicateCode
             下载
           </button>
         )}
-        {!isCode && <span className="text-[11px] text-slate-400 truncate">{artifact.filename || ''}</span>}
+        {!isCode && <span className="text-[11px] text-slate-400 truncate">{isBinary ? sizeLabel : artifact.filename || ''}</span>}
       </div>
     </div>
   )
@@ -411,7 +459,11 @@ function ArtifactCard({ artifact, onOpen, messageContent = '', hideDuplicateCode
 function messagePlainText(message) {
   return [
     visibleMessageContent(message?.content),
-    ...(artifactItems(message?.artifact).map(item => artifactBody(item))),
+    ...(artifactItems(message?.artifact).map(item =>
+      artifactIsBinaryAttachment(item)
+        ? `[附件] ${item.filename || item.title || 'artifact'}`
+        : artifactBody(item)
+    )),
   ].filter(Boolean).join('\n\n')
 }
 
