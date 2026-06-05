@@ -206,6 +206,27 @@ def test_single_emits_note_then_one_agent(monkeypatch):
     _run(run())
 
 
+def test_single_empty_worker_reply_marks_task_failed(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply=""))
+
+            await dispatcher._run_group_flow(session, [], "please answer this", db_session)
+
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "failed"]
+            summary = next(payload["meta"] for payload in manager.payloads if (payload.get("meta") or {}).get("subtype") == "summary")
+            assert summary["counts"]["failed"] == 1
+            assert summary["completion_rate"] == 0
+            failure = next(payload for payload in manager.payloads if (payload.get("meta") or {}).get("subtype") == "failure")
+            assert "no content or artifact" in failure["content"]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
 def test_simple_greeting_uses_local_single_plan(monkeypatch):
     async def run():
         async def scenario(db_session, session):

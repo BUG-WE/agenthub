@@ -53,6 +53,7 @@ class _Dispatcher:
         self.delays = dict(delays or {})
         self.fail = set(fail or [])
         self.failed_reply = set()
+        self.empty_reply = set()
         self.calls = []
         self.started = {}
         self.finished = {}
@@ -77,6 +78,8 @@ class _Dispatcher:
         self.finished[model_name] = time.perf_counter()
         if model_name in self.failed_reply:
             return _Reply(content=f"{model_name} provider error", failed=True, error=f"{model_name} provider error")
+        if model_name in self.empty_reply:
+            return _Reply(content="")
         return _Reply(content=f"{model_name} output")
 
     async def broadcast_note(self, session, db_session, content, *, subtype=None, meta=None):
@@ -319,6 +322,21 @@ def test_provider_error_reply_marks_task_failed():
 
         assert results["t1"].status is TaskStatus.FAILED
         assert "provider error" in results["t1"].error
+        assert dispatcher.notes[-1]["meta"]["status"] == "failed"
+
+    _run(run())
+
+
+def test_empty_reply_marks_task_failed():
+    async def run():
+        dispatcher = _Dispatcher()
+        dispatcher.empty_reply.add("Qwen")
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        results = await executor.run_once([_task("t1", "Qwen")])
+
+        assert results["t1"].status is TaskStatus.FAILED
+        assert "no content or artifact" in results["t1"].error
         assert dispatcher.notes[-1]["meta"]["status"] == "failed"
 
     _run(run())

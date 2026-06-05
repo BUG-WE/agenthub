@@ -44,6 +44,31 @@ class ArtifactParserTests(unittest.TestCase):
         self.assertEqual(parsed.artifact["filename"], "index.html")
         self.assertEqual(parsed.deployment["status"], "ready")
 
+    def test_unclosed_agenthub_artifact_fence_becomes_artifact(self):
+        parsed = parse_agent_output(
+            "done\n\n"
+            "```agenthub-artifact\n"
+            '{"type":"html","title":"Preview","filename":"index.html","language":"html","code":"<!doctype html><html><body>Hello</body></html>"}'
+        )
+
+        self.assertIsNotNone(parsed.artifact)
+        self.assertEqual(parsed.artifact["type"], "html")
+        self.assertEqual(parsed.artifact["filename"], "index.html")
+        self.assertNotIn("agenthub-artifact", parsed.content)
+        self.assertNotIn("<!doctype", parsed.content)
+
+    def test_truncated_agenthub_artifact_fence_is_hidden(self):
+        parsed = parse_agent_output(
+            "done\n\n"
+            "```agenthub-artifact\n"
+            '{"type":"html","title":"Preview","filename":"index.html","language":"html","code":"<!doctype html><html><style>body {'
+        )
+
+        self.assertIsNone(parsed.artifact)
+        self.assertIn("产物输出被截断", parsed.content)
+        self.assertNotIn("agenthub-artifact", parsed.content)
+        self.assertNotIn("<!doctype", parsed.content)
+
 
 class ArtifactStreamTests(unittest.TestCase):
     def test_plain_code_fence_streams_normally(self):

@@ -255,6 +255,32 @@ class TaskGraphExecutor:
                     deployment=getattr(reply, "deployment", None),
                     error=message,
                 )
+            if not str(getattr(reply, "content", "") or "").strip() and not getattr(reply, "artifact", None) and not getattr(reply, "deployment", None):
+                message = "Agent returned no content or artifact."
+                async with self.session_factory() as branch_db:
+                    await self.dispatcher.broadcast_note(
+                        self.session,
+                        branch_db,
+                        f"Task {task.id} failed: {message}",
+                        subtype="failure",
+                        meta={
+                            "task_id": task.id,
+                            "assignee": task.assignee,
+                            "status": "failed",
+                            "error": message,
+                        },
+                    )
+                    await _finalize_session(branch_db)
+                await self._emit_status(task, TaskStatus.FAILED, message)
+                return TaskResult(
+                    task_id=task.id,
+                    assignee=task.assignee,
+                    status=TaskStatus.FAILED,
+                    content="",
+                    artifact=None,
+                    deployment=None,
+                    error=message,
+                )
             await self._emit_status(task, TaskStatus.OK, None)
             return TaskResult(
                 task_id=task.id,

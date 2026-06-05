@@ -607,7 +607,7 @@ function inferMessageStatus({ content, taskStatus, artifact, deployment, reasoni
   if (steps.some(step => step.status === 'processing')) return 'running'
   if (steps.some(step => step.status === 'failed')) return 'failed'
   if (steps.some(step => step.status === 'blocked')) return 'blocked'
-  if (messageStreaming || reasoningStreaming || (!content && !artifact && !deployment)) return 'running'
+  if (messageStreaming || reasoningStreaming) return 'running'
   return 'ok'
 }
 

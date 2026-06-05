@@ -49,6 +49,7 @@ class ParsedAgentOutput:
 class StreamedAgentOutput:
     content: str
     task_status: dict[str, Any] | None = None
+    artifact_hint: dict[str, Any] | None = None
 
 
 # Reasoning models (Qwen3, DeepSeek R1, etc.) wrap their chain-of-thought in
@@ -207,6 +208,7 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     items: list[dict[str, Any]] = []
     deployments: list[dict[str, Any]] = []
     consumed: list[tuple[int, int]] = []
+    incomplete_artifact = False
 
     # Some LLMs echo `[AgentHub artifact context]` from the prompt back into
     # their reply. Strip those blocks early; if the embedded JSON happens to be
@@ -226,16 +228,24 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
                 deployments.append(deployment)
         consumed.append((start, end))
 
-    for match in _FENCE_RE.finditer(content):
-        header = match.group("header").strip()
-        body = match.group("body").strip("\n")
+    for start, end, header, body, closed in _iter_stream_fences(content):
+        body = body.strip("\n")
         parsed_items, parsed_deployments = _artifacts_from_fence(header, body)
         if parsed_items or parsed_deployments:
             for item in parsed_items:
                 item.setdefault("id", f"artifact-{len(items) + 1}")
                 items.append(item)
             deployments.extend(parsed_deployments)
-            consumed.append(match.span())
+            consumed.append((start, end))
+            continue
+
+        if _language_from_header(header) in {"agenthub-artifact", "agenthub"}:
+            # A model can stop in the middle of a JSON artifact block. Streaming
+            # hides that payload while it is arriving; final parsing must also
+            # remove it so users do not see raw JSON/HTML when generation is
+            # truncated before the closing fence or closing brace.
+            consumed.append((start, end))
+            incomplete_artifact = incomplete_artifact or not closed or bool(body.strip())
 
     if not any(item.get("type") == "diff" for item in items):
         raw_diff = _extract_raw_diff(content)
@@ -259,6 +269,9 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     deployment = _select_deployment(deployments, items)
     if artifact and not cleaned:
         cleaned = "已生成可预览产物。"
+    elif incomplete_artifact and not artifact:
+        warning = "产物输出被截断，未能生成预览。请重试或缩短内容。"
+        cleaned = f"{cleaned}\n\n{warning}".strip() if cleaned else warning
 
     return ParsedAgentOutput(
         content=cleaned,
@@ -309,6 +322,7 @@ def stream_agent_output(visible_content: str) -> StreamedAgentOutput:
     return StreamedAgentOutput(
         content=cleaned,
         task_status=_artifact_generation_status(hint),
+        artifact_hint=hint,
     )
 
 
@@ -446,7 +460,7 @@ def _iter_stream_fences(content: str) -> list[tuple[int, int, str, str, bool]]:
     return fences
 
 
-def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] | None:
+def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, Any] | None:
     language = _language_from_header(header)
     if language == "agenthub-tool-call":
         return _tool_call_hint_from_json_text(body)
@@ -463,6 +477,7 @@ def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] |
                 "title": str(item.get("title") or ""),
                 "filename": str(item.get("filename") or ""),
                 "action": "正在修改" if item.get("type") == "diff" else "正在创建",
+                "body": body,
                 **stats,
             }
         partial = _partial_artifact_hint_from_json_text(body)
@@ -476,6 +491,7 @@ def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] |
             "title": _header_value(header, "title") or _header_value(header, "filename") or "HTML Preview",
             "filename": _header_value(header, "filename") or _header_value(header, "file") or "index.html",
             "action": "正在创建",
+            "body": body,
             **_created_line_stats(body),
         }
 
@@ -485,6 +501,7 @@ def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] |
             "title": _header_value(header, "title") or _title_from_diff(body),
             "filename": _header_value(header, "filename") or _header_value(header, "file") or _filename_from_diff(body),
             "action": "正在修改",
+            "body": body,
             **_diff_line_stats(body),
         }
 
@@ -497,6 +514,7 @@ def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, str] |
                 "title": title or filename,
                 "filename": filename,
                 "action": "正在创建",
+                "body": body,
                 **_created_line_stats(body),
             }
 
@@ -563,6 +581,7 @@ def _tool_arguments_hint(tool_name: str, args: dict[str, Any]) -> dict[str, Any]
         "title": title,
         "filename": filename,
         "action": "正在修改" if name in {"artifact.write", "code.diff_apply_to_artifact"} or artifact_type == "diff" else "正在创建",
+        "body": code or "",
         **stats,
     }
 
@@ -601,6 +620,7 @@ def _partial_tool_call_hint_from_json_text(text: str) -> dict[str, Any] | None:
         "title": _json_string_field(text, "title") or "",
         "filename": filename,
         "action": "正在修改" if tool_name in {"artifact.write", "code.diff_apply_to_artifact"} or artifact_type == "diff" else "正在创建",
+        "body": code,
         **stats,
     }
 
@@ -667,6 +687,7 @@ def _partial_artifact_hint_from_json_text(body: str) -> dict[str, Any] | None:
         "title": title,
         "filename": filename,
         "action": "正在修改" if artifact_type == "diff" else "正在创建",
+        "body": code or "",
         **stats,
     }
 

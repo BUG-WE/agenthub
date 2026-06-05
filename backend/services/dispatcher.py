@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import os
 import re
@@ -600,6 +601,81 @@ def _looks_like_implicit_thinking(buffer: str) -> bool:
     return any(stripped.startswith(prefix) for prefix in _IMPLICIT_THINKING_PREFIXES)
 
 
+def _artifact_items(container: Any) -> list[dict[str, Any]]:
+    if not isinstance(container, dict):
+        return []
+    if container.get("type") == "collection" and isinstance(container.get("items"), list):
+        return [item for item in container["items"] if isinstance(item, dict)]
+    return [container]
+
+
+def _artifact_filename_key(filename: Any) -> str:
+    return str(filename or "").strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _pick_artifact_by_filename(container: Any, filename: Any) -> dict[str, Any] | None:
+    key = _artifact_filename_key(filename)
+    if not key:
+        return None
+    for item in _artifact_items(container):
+        if _artifact_filename_key(item.get("filename")) == key:
+            return item
+    return None
+
+
+def _artifact_body(artifact: dict[str, Any]) -> str:
+    for key in ("code", "content"):
+        value = artifact.get(key)
+        if value is not None and str(value).strip():
+            return str(value)
+    for key in ("code", "content"):
+        if artifact.get(key) is not None:
+            return str(artifact.get(key))
+    return ""
+
+
+def _line_delta_stats(before: str, after: str) -> dict[str, int]:
+    before_lines = (before or "").splitlines()
+    after_lines = (after or "").splitlines()
+    additions = 0
+    deletions = 0
+    for tag, old_start, old_end, new_start, new_end in difflib.SequenceMatcher(a=before_lines, b=after_lines).get_opcodes():
+        if tag == "insert":
+            additions += new_end - new_start
+        elif tag == "delete":
+            deletions += old_end - old_start
+        elif tag == "replace":
+            deletions += old_end - old_start
+            additions += new_end - new_start
+    return {"additions": additions, "deletions": deletions}
+
+
+def _can_delta_artifact(artifact: dict[str, Any] | None) -> bool:
+    if not isinstance(artifact, dict):
+        return False
+    if str(artifact.get("encoding") or "").lower() == "base64":
+        return False
+    return str(artifact.get("type") or "").lower() != "diff"
+
+
+def _sync_deployment_artifact(deployment: dict[str, Any] | None, artifact: dict[str, Any] | None) -> None:
+    if not isinstance(deployment, dict) or not isinstance(artifact, dict):
+        return
+    current = deployment.get("artifact")
+    if not isinstance(current, dict):
+        return
+
+    current_id = str(current.get("id") or "").strip()
+    current_filename = _artifact_filename_key(current.get("filename"))
+    for item in _artifact_items(artifact):
+        if current_id and str(item.get("id") or "").strip() == current_id:
+            deployment["artifact"] = item
+            return
+        if current_filename and _artifact_filename_key(item.get("filename")) == current_filename:
+            deployment["artifact"] = item
+            return
+
+
 @dataclass(slots=True)
 class _StreamState:
     content: str = ""
@@ -627,6 +703,105 @@ class AgentDispatcher:
     def __init__(self, manager: BroadcastManager | None = None) -> None:
         self._manager = manager
         self._tool_registry = build_default_registry()
+
+    async def _latest_artifact_by_filename(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        filename: Any,
+        *,
+        exclude_message_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        filename_key = _artifact_filename_key(filename)
+        if not filename_key or not hasattr(db_session, "execute"):
+            return None
+
+        stmt = (
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .where(ChatMessage.is_user.is_(False))
+            .where(ChatMessage.artifact.is_not(None))
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+        )
+        result = await db_session.execute(stmt)
+        for candidate in result.scalars().all():
+            if exclude_message_id is not None and getattr(candidate, "id", None) == exclude_message_id:
+                continue
+            base_artifact = _pick_artifact_by_filename(getattr(candidate, "artifact", None), filename_key)
+            if base_artifact is not None and _can_delta_artifact(base_artifact):
+                return base_artifact
+        return None
+
+    async def _apply_existing_artifact_delta(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        message_id: int | None,
+        artifact: dict[str, Any] | None,
+    ) -> None:
+        if not isinstance(artifact, dict):
+            return
+
+        cache: dict[str, dict[str, Any] | None] = {}
+        for item in _artifact_items(artifact):
+            if not _can_delta_artifact(item):
+                continue
+            filename = item.get("filename")
+            filename_key = _artifact_filename_key(filename)
+            if not filename_key:
+                continue
+            if filename_key not in cache:
+                cache[filename_key] = await self._latest_artifact_by_filename(
+                    db_session,
+                    session_id,
+                    filename_key,
+                    exclude_message_id=message_id,
+                )
+            base_artifact = cache[filename_key]
+            if base_artifact is None:
+                continue
+            base_body = _artifact_body(base_artifact)
+            if not base_body.strip():
+                continue
+            item["changeType"] = "modified"
+            item.update(_line_delta_stats(base_body, _artifact_body(item)))
+
+    async def _apply_existing_artifact_delta_to_status(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        message_id: int | None,
+        task_status: dict[str, Any] | None,
+        artifact_hint: dict[str, Any] | None,
+        cache: dict[str, dict[str, Any] | None],
+    ) -> None:
+        if not isinstance(task_status, dict) or not isinstance(artifact_hint, dict):
+            return
+        artifact_type = str(task_status.get("artifactType") or artifact_hint.get("type") or "").lower()
+        if artifact_type == "diff":
+            return
+        filename = task_status.get("filename") or artifact_hint.get("filename")
+        filename_key = _artifact_filename_key(filename)
+        if not filename_key:
+            return
+        if filename_key not in cache:
+            cache[filename_key] = await self._latest_artifact_by_filename(
+                db_session,
+                session_id,
+                filename_key,
+                exclude_message_id=message_id,
+            )
+        base_artifact = cache[filename_key]
+        if base_artifact is None:
+            return
+
+        task_status["action"] = "正在修改"
+        body = artifact_hint.get("body")
+        if body is None or not str(body).strip():
+            return
+        base_body = _artifact_body(base_artifact)
+        if base_body.strip():
+            task_status.update(_line_delta_stats(base_body, str(body)))
 
     async def handle_message(self, session_id: int, content: str, db_session: AsyncSession) -> None:
         session = await self._get_session(db_session, session_id)
@@ -954,6 +1129,44 @@ class AgentDispatcher:
                     meta=summary_meta,
                 )
                 return
+            if not str(reply.content or "").strip() and not reply.artifact and not reply.deployment:
+                message = "Agent returned no content or artifact."
+                await update_current_task_status(task, TaskStatus.FAILED, message)
+                await self.broadcast_note(
+                    session,
+                    db_session,
+                    f"Task {task.id} failed: {message}",
+                    subtype="failure",
+                    meta={
+                        "task_id": task.id,
+                        "assignee": task.assignee,
+                        "status": "failed",
+                        "error": message,
+                    },
+                )
+                summary_content, summary_meta = build_final_summary_note(
+                    plan,
+                    {
+                        task.id: TaskResult(
+                            task_id=task.id,
+                            assignee=task.assignee,
+                            status=TaskStatus.FAILED,
+                            content="",
+                            artifact=None,
+                            deployment=None,
+                            error=message,
+                        )
+                    },
+                    duration_ms=max(0, round((time.perf_counter() - execution_started_at) * 1000)),
+                )
+                await self.broadcast_note(
+                    session,
+                    db_session,
+                    summary_content,
+                    subtype=summary_meta["subtype"],
+                    meta=summary_meta,
+                )
+                return
             await update_current_task_status(task, TaskStatus.OK)
             summary_content, summary_meta = build_final_summary_note(
                 plan,
@@ -1032,6 +1245,7 @@ class AgentDispatcher:
         )
         round_no = 0
         final_raw_buffer = ""
+        artifact_delta_cache: dict[str, dict[str, Any] | None] = {}
 
         # Accumulate raw text (including any <think>…</think> tags) and split
         # it on every chunk so the broadcast only carries the user-visible part
@@ -1074,6 +1288,14 @@ class AgentDispatcher:
                     streamed = stream_agent_output(visible)
                     message.content = streamed.content
                     message.task_status = streamed.task_status
+                    await self._apply_existing_artifact_delta_to_status(
+                        db_session,
+                        session.id,
+                        message.id,
+                        message.task_status,
+                        streamed.artifact_hint,
+                        artifact_delta_cache,
+                    )
                     message.reasoning = reasoning or None
 
                 state.content = raw_buffer  # full raw kept for final parse
@@ -1124,8 +1346,13 @@ class AgentDispatcher:
         message.content = parsed.content
         message.task_status = self._failure_task_status(final_error) if final_error else None
         tool_artifact, tool_deployment = self._latest_tool_outputs(message)
-        message.artifact = tool_artifact or parsed.artifact
-        message.deployment = tool_deployment or parsed.deployment
+        final_artifact = tool_artifact or parsed.artifact
+        final_deployment = tool_deployment or parsed.deployment
+        if final_artifact:
+            await self._apply_existing_artifact_delta(db_session, session.id, message.id, final_artifact)
+            _sync_deployment_artifact(final_deployment, final_artifact)
+        message.artifact = final_artifact
+        message.deployment = final_deployment
         message.reasoning = parsed.reasoning or None
         message.streaming = False
 
