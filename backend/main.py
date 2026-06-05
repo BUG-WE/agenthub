@@ -13,7 +13,7 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 try:
     from .database import AsyncSessionLocal, close_db, init_db  # noqa: E402
-    from .routers import agents, chat, sessions, uploads  # noqa: E402
+    from .routers import agents, chat, sessions, tools, uploads  # noqa: E402
     from .services.settings import load_runtime_cli_commands  # noqa: E402
 except ImportError:
     import sys
@@ -23,7 +23,7 @@ except ImportError:
         sys.path.insert(0, str(package_root))
 
     from backend.database import AsyncSessionLocal, close_db, init_db  # noqa: E402
-    from backend.routers import agents, chat, sessions, uploads  # noqa: E402
+    from backend.routers import agents, chat, sessions, tools, uploads  # noqa: E402
     from backend.services.settings import load_runtime_cli_commands  # noqa: E402
 
 
@@ -54,4 +54,5 @@ app.add_middleware(
 app.include_router(sessions.router, prefix="/api")
 app.include_router(agents.router, prefix="/api")
 app.include_router(uploads.router, prefix="/api")
+app.include_router(tools.router, prefix="/api")
 app.include_router(chat.router)

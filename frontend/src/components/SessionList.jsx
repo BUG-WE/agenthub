@@ -875,11 +875,12 @@ function CliSetupHint({ provider, runtimeConfig, onUpdateRuntimeAgentConfig }) {
   )
 }
 
-function QuickCreateMenu({ onChat, onGroup, onContact }) {
+function QuickCreateMenu({ onChat, onGroup, onContact, onTools }) {
   const items = [
     { label: '新建单聊', description: '选择一个 Agent 开始对话', icon: <MessageCircle size={15} />, action: onChat },
     { label: '新建群聊', description: '选择多个 Agent 协作', icon: <Users size={15} />, action: onGroup },
     { label: '添加联系人', description: '配置自定义 Agent API', icon: <KeyRound size={15} />, action: onContact },
+    { label: '工具配置', description: '管理工具与依赖状态', icon: <Settings2 size={15} />, action: onTools },
   ]
 
   return (
@@ -924,6 +925,7 @@ export default function SessionList({
   onRestoreSession,
   onTogglePinSession,
   onDeleteSession,
+  onOpenTools,
 }) {
   const [search, setSearch] = useState('')
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -1010,6 +1012,7 @@ export default function SessionList({
               onChat={() => openModal(() => setShowChatPicker(true))}
               onGroup={() => openModal(() => setShowGroupModal(true))}
               onContact={() => openModal(() => setShowAddAgentModal(true))}
+              onTools={() => openModal(() => onOpenTools?.())}
             />
           )}
         </div>

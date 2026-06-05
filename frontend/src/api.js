@@ -62,6 +62,12 @@ export async function uploadAttachment(file) {
   return res.json()
 }
 
+export async function fetchTools() {
+  const res = await fetch(`${API_BASE}/tools`)
+  if (!res.ok) throw new Error(`Failed to fetch tools: ${res.status}`)
+  return res.json()
+}
+
 export async function applyPatch(messageId, payload = {}) {
   const res = await fetch(`${API_BASE}/messages/${messageId}/apply-patch`, {
     method: 'POST',
