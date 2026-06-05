@@ -343,3 +343,29 @@ def test_docx_tool_generates_base64_artifact_without_dependency():
         assert result.artifact["content"]
 
     _run(run())
+
+
+def test_pptx_tool_attaches_preview_status():
+    async def run():
+        registry = build_default_registry()
+        executor = ToolExecutor(registry)
+        result = await executor.execute(
+            _context(),
+            ToolInvocation(
+                id="t1",
+                name="presentation.create_pptx",
+                arguments={
+                    "title": "Demo",
+                    "filename": "demo.pptx",
+                    "slides": [{"title": "Intro", "bullets": ["One"]}],
+                },
+            ),
+        )
+
+        assert result.ok
+        assert result.artifact["filename"] == "demo.pptx"
+        assert result.artifact["encoding"] == "base64"
+        assert result.artifact["preview"]["status"] in {"ready", "unavailable"}
+        assert "preview" in result.data
+
+    _run(run())

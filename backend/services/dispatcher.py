@@ -616,6 +616,7 @@ class _ToolRoundResult:
     messages: list[dict[str, Any]]
     failed: bool = False
     error: str | None = None
+    stop_after_tools: bool = False
 
 
 class AgentReplyError(RuntimeError):
@@ -1112,6 +1113,9 @@ class AgentDispatcher:
             elif hasattr(message, "_tool_failed"):
                 delattr(message, "_tool_failed")
             await self._checkpoint_message(db_session, message)
+            if tool_round.stop_after_tools:
+                final_raw_buffer = self._strip_tool_call_fences(raw_buffer)
+                break
 
         parsed = parse_agent_output(self._strip_tool_call_fences(final_raw_buffer))
         reply_error = self._provider_error_from_text(parsed.content)
@@ -1303,6 +1307,8 @@ class AgentDispatcher:
         result_messages: list[dict[str, Any]] = []
         failed = False
         first_error: str | None = None
+        produced_artifact = False
+        produced_deployment = False
         for invocation in tool_calls:
             resolved_name = self._tool_registry.resolve_name(invocation.name)
             if resolved_name != invocation.name:
@@ -1368,8 +1374,10 @@ class AgentDispatcher:
                 first_error = first_error or result.error or result.summary() or f"tool failed: {invocation.name}"
             if result.artifact:
                 setattr(message, "_latest_tool_artifact", result.artifact)
+                produced_artifact = True
             if result.deployment:
                 setattr(message, "_latest_tool_deployment", result.deployment)
+                produced_deployment = True
             await self._append_tool_meta(
                 message,
                 {
@@ -1397,7 +1405,12 @@ class AgentDispatcher:
         next_messages = list(prompt_messages)
         next_messages.append({"role": "assistant", "content": assistant_visible or "(tool call requested)", "sender": message.sender})
         next_messages.extend(result_messages)
-        return _ToolRoundResult(messages=next_messages, failed=failed, error=first_error)
+        return _ToolRoundResult(
+            messages=next_messages,
+            failed=failed,
+            error=first_error,
+            stop_after_tools=not failed and (produced_artifact or produced_deployment),
+        )
 
     async def _create_tool_record(
         self,
@@ -1525,6 +1538,13 @@ class AgentDispatcher:
         }
         if isinstance(artifact.get("stats"), dict):
             meta["stats"] = artifact["stats"]
+        preview = artifact.get("preview")
+        if isinstance(preview, dict):
+            meta["preview"] = {
+                key: preview.get(key)
+                for key in ("status", "kind", "renderer", "pageCount", "reason")
+                if preview.get(key) is not None
+            }
         return meta
 
     def _deployment_meta(self, deployment: dict[str, Any] | None) -> dict[str, Any] | None:

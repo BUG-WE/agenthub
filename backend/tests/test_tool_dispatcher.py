@@ -55,8 +55,7 @@ def test_dispatcher_executes_tool_call_fence(monkeypatch):
             if calls == 1:
                 yield '```agenthub-tool-call\n{"tool":"artifact.write","arguments":{"type":"html","title":"Preview","filename":"index.html","content":"<h1>Hello</h1>"}}\n```'
             else:
-                assert "[AgentHub tool result: artifact.write]" in "\n".join(message["content"] for message in _messages)
-                yield "Done."
+                raise AssertionError("artifact-producing tools should finalize without a second model round")
 
         monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
         manager = _Manager()
@@ -72,7 +71,7 @@ def test_dispatcher_executes_tool_call_fence(monkeypatch):
             agent_override={"name": "Qwen", "avatar": "Q"},
         )
 
-        assert state.content == "Done."
+        assert state.content == ""
         assert state.artifact["type"] == "html"
         assert state.artifact["filename"] == "index.html"
         progress_message = next(
@@ -87,6 +86,7 @@ def test_dispatcher_executes_tool_call_fence(monkeypatch):
         started_event = next(payload for payload in manager.payloads if payload.get("type") == "tool_call_started")
         assert started_event["tool_call"]["started_at"]
         final_message = manager.payloads[-1]
+        assert final_message["streaming"] is False
         assert final_message["meta"]["tool_calls"][0]["name"] == "artifact.write"
         assert final_message["meta"]["tool_calls"][0]["status"] == "completed"
 
@@ -103,8 +103,7 @@ def test_dispatcher_aliases_artifact_create_tool_call(monkeypatch):
             if calls == 1:
                 yield '```agenthub-tool-call\n{"tool":"artifact.create","arguments":{"type":"code","title":"Calc","filename":"calculator.py","content":"def add(a, b):\\n    return a + b\\n"}}\n```'
             else:
-                assert "[AgentHub tool result: artifact.write]" in "\n".join(message["content"] for message in _messages)
-                yield "Done."
+                raise AssertionError("artifact-producing tools should finalize without a second model round")
 
         monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
         manager = _Manager()
@@ -122,7 +121,9 @@ def test_dispatcher_aliases_artifact_create_tool_call(monkeypatch):
 
         assert state.failed is False
         assert state.artifact["filename"] == "calculator.py"
+        assert calls == 1
         final_message = manager.payloads[-1]
+        assert final_message["streaming"] is False
         assert final_message["meta"]["tool_calls"][0]["name"] == "artifact.write"
         assert final_message["meta"]["tool_calls"][0]["status"] == "completed"
 

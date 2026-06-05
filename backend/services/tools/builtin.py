@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import base64
+import glob
 import difflib
 import html
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import zipfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -145,6 +151,8 @@ def build_default_registry() -> ToolRegistry:
                     "markdown": {"type": "string"},
                     "slides": {"type": "array", "items": {"type": "object"}},
                     "filename": {"type": "string"},
+                    "preview": {"type": "boolean", "default": True},
+                    "max_preview_pages": {"type": "integer", "default": 12},
                 },
                 "additionalProperties": False,
             },
@@ -403,6 +411,10 @@ async def create_pptx(context: ToolContext, args: dict[str, Any]) -> ToolResult:
     slides = args.get("slides") if isinstance(args.get("slides"), list) else _markdown_to_slides(str(args.get("markdown") or title))
     try:
         data = _pptx_bytes(title, slides)
+        preview = _pptx_preview(data, filename, max_pages=int(args.get("max_preview_pages") or 12)) if args.get("preview", True) is not False else {
+            "status": "disabled",
+            "pages": [],
+        }
         artifact = {
             "id": _artifact_id("pptx"),
             "type": "file",
@@ -417,8 +429,14 @@ async def create_pptx(context: ToolContext, args: dict[str, Any]) -> ToolResult:
             "additions": 0,
             "deletions": 0,
             "sizeBytes": len(data),
+            "preview": preview,
         }
-        return ToolResult(ok=True, content=f"Generated PPTX artifact {filename}.", artifact=artifact, data={"slides": len(slides), "bytes": len(data)})
+        return ToolResult(
+            ok=True,
+            content=f"Generated PPTX artifact {filename}.",
+            artifact=artifact,
+            data={"slides": len(slides), "bytes": len(data), "preview": _pptx_preview_public_meta(preview)},
+        )
     except Exception as exc:
         outline = _slides_to_markdown(title, slides)
         artifact = {
@@ -780,6 +798,10 @@ def _artifact_public_meta(artifact: dict[str, Any]) -> dict[str, Any]:
         )
         if artifact.get(key)
     }
+    preview_meta = _pptx_preview_public_meta(artifact.get("preview"))
+    if preview_meta:
+        meta["preview"] = preview_meta
+    return meta
 
 
 def _created_line_stats(body: str) -> dict[str, int]:
@@ -998,6 +1020,222 @@ def _slides_to_markdown(title: str, slides: list[dict[str, Any]]) -> str:
             lines.append(f"- {bullet}")
         lines.append("")
     return "\n".join(lines).strip() + "\n"
+
+
+def _pptx_preview(pptx_bytes: bytes, filename: str, *, max_pages: int = 12) -> dict[str, Any]:
+    max_pages = min(max(int(max_pages or 12), 1), 24)
+    office = _find_office_binary()
+    if not office:
+        return {
+            "status": "unavailable",
+            "reason": "LibreOffice is not installed or not on PATH.",
+            "pages": [],
+        }
+    pdftoppm = shutil.which("pdftoppm")
+    if not pdftoppm:
+        return {
+            "status": "unavailable",
+            "reason": "pdftoppm is not installed or not on PATH.",
+            "pages": [],
+        }
+
+    safe_name = _safe_filename(filename, "presentation.pptx")
+    with tempfile.TemporaryDirectory(prefix="agenthub-pptx-preview-") as temp_dir:
+        work = Path(temp_dir)
+        pptx_path = work / safe_name
+        pptx_path.write_bytes(pptx_bytes)
+        profile_dir = work / "lo-profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            subprocess.run(
+                [
+                    office,
+                    "--headless",
+                    "--nologo",
+                    "--nodefault",
+                    "--nofirststartwizard",
+                    "--nolockcheck",
+                    "--norestore",
+                    f"-env:UserInstallation={profile_dir.as_uri()}",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(work),
+                    str(pptx_path),
+                ],
+                cwd=str(work),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=18,
+                check=True,
+            )
+        except subprocess.TimeoutExpired:
+            return {"status": "unavailable", "reason": "LibreOffice conversion timed out.", "pages": []}
+        except Exception as exc:
+            return {"status": "unavailable", "reason": f"LibreOffice conversion failed: {_clip(str(exc), 180)}", "pages": []}
+
+        pdf_path = work / f"{pptx_path.stem}.pdf"
+        if not pdf_path.exists():
+            candidates = list(work.glob("*.pdf"))
+            pdf_path = candidates[0] if candidates else pdf_path
+        if not pdf_path.exists():
+            return {"status": "unavailable", "reason": "LibreOffice did not produce a PDF preview.", "pages": []}
+
+        prefix = work / "slide"
+        try:
+            subprocess.run(
+                [
+                    pdftoppm,
+                    "-png",
+                    "-r",
+                    "120",
+                    "-f",
+                    "1",
+                    "-l",
+                    str(max_pages),
+                    str(pdf_path),
+                    str(prefix),
+                ],
+                cwd=str(work),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+                check=True,
+            )
+        except subprocess.TimeoutExpired:
+            return {"status": "unavailable", "reason": "PDF page rendering timed out.", "pages": []}
+        except Exception as exc:
+            return {"status": "unavailable", "reason": f"PDF page rendering failed: {_clip(str(exc), 180)}", "pages": []}
+
+        pages = []
+        for index, page_path in enumerate(sorted(glob.glob(str(work / "slide-*.png"))), start=1):
+            if index > max_pages:
+                break
+            raw = Path(page_path).read_bytes()
+            pages.append(
+                {
+                    "index": index,
+                    "mimeType": "image/png",
+                    "encoding": "base64",
+                    "content": base64.b64encode(raw).decode("ascii"),
+                    "sizeBytes": len(raw),
+                }
+            )
+
+    if not pages:
+        return {"status": "unavailable", "reason": "No preview pages were rendered.", "pages": []}
+    return {
+        "status": "ready",
+        "kind": "slides",
+        "renderer": "libreoffice+pdftoppm",
+        "pageCount": len(pages),
+        "pages": pages,
+    }
+
+
+def _find_office_binary() -> str | None:
+    for env_name in ("AGENTHUB_LIBREOFFICE_PATH", "LIBREOFFICE_PATH", "SOFFICE_PATH"):
+        candidate = _office_path_from_install_root(os.environ.get(env_name))
+        if candidate:
+            return candidate
+    for name in ("soffice", "libreoffice"):
+        path = shutil.which(name)
+        if path:
+            return path
+    for candidate in _windows_office_install_paths():
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def _office_path_from_install_root(value: Any) -> str | None:
+    if not value:
+        return None
+    raw = str(value).strip().strip('"')
+    if "," in raw and raw.lower().endswith((".exe,0", ".exe,1")):
+        raw = raw.rsplit(",", 1)[0].strip().strip('"')
+    if not raw:
+        return None
+    path = Path(raw)
+    candidates = []
+    if path.is_dir() or not path.suffix:
+        candidates.extend([
+            path / "program" / "soffice.com",
+            path / "program" / "soffice.exe",
+            path / "soffice.com",
+            path / "soffice.exe",
+        ])
+    candidates.append(path)
+    for candidate in candidates:
+        if candidate.exists() and candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _windows_office_install_paths() -> list[str]:
+    roots = [
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        os.environ.get("ProgramW6432"),
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+        r"D:\Program Files",
+        r"D:\Program Files (x86)",
+    ]
+    candidates = []
+    for root in roots:
+        if root:
+            candidates.append(str(Path(root) / "LibreOffice" / "program" / "soffice.com"))
+            candidates.append(str(Path(root) / "LibreOffice" / "program" / "soffice.exe"))
+    try:
+        import winreg
+
+        registry_keys = [
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ]
+        for hive, key_path in registry_keys:
+            try:
+                with winreg.OpenKey(hive, key_path) as parent:
+                    for index in range(winreg.QueryInfoKey(parent)[0]):
+                        try:
+                            subkey_name = winreg.EnumKey(parent, index)
+                            with winreg.OpenKey(parent, subkey_name) as subkey:
+                                display_name = str(winreg.QueryValueEx(subkey, "DisplayName")[0])
+                                if "libreoffice" not in display_name.lower():
+                                    continue
+                                install_location = _registry_value(subkey, "InstallLocation")
+                                display_icon = _registry_value(subkey, "DisplayIcon")
+                                for value in (install_location, display_icon):
+                                    resolved = _office_path_from_install_root(value)
+                                    if resolved:
+                                        candidates.insert(0, resolved)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return list(dict.fromkeys(candidates))
+
+
+def _registry_value(subkey: Any, name: str) -> str:
+    try:
+        return str(__import__("winreg").QueryValueEx(subkey, name)[0])
+    except OSError:
+        return ""
+
+
+def _pptx_preview_public_meta(preview: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(preview, dict):
+        return None
+    return {
+        key: preview.get(key)
+        for key in ("status", "kind", "renderer", "pageCount", "reason")
+        if preview.get(key) is not None
+    }
 
 
 def _artifact_id(prefix: str) -> str:
