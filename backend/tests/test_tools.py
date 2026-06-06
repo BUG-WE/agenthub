@@ -2,6 +2,7 @@ import asyncio
 
 from backend.models import ChatMessage
 from backend.services.tools import ToolContext, ToolExecutor, ToolInvocation, build_default_registry
+from backend.services.tools.core import TOOL_MODEL_DATA_CHAR_LIMIT
 
 
 class _Db:
@@ -271,6 +272,166 @@ def test_artifact_read_prefers_exact_artifact_id_over_latest_filename():
         assert result.data["id"] == "code-old"
         assert "def add" in result.data["content"]
         assert "def multiply" not in result.data["content"]
+
+    _run(run())
+
+
+def test_artifact_read_auto_truncates_for_short_context_models():
+    async def run():
+        large_code = "\n".join(f"line_{index} = {index}" for index in range(1, 4000))
+        message = ChatMessage(
+            id=50,
+            session_id=1,
+            sender="Codex",
+            avatar="C",
+            content="large",
+            is_user=False,
+            artifact={
+                "id": "code-large",
+                "type": "code",
+                "filename": "large.py",
+                "language": "python",
+                "code": large_code,
+            },
+        )
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(
+                session_id=1,
+                message_id=99,
+                agent="Tiny",
+                db_session=_ArtifactDb([message]),
+                model_capabilities={"provider": "vllm", "context_window": 8000, "max_inline_chars": 4000},
+            ),
+            ToolInvocation(id="t1", name="artifact.read", arguments={"artifact_id": "code-large"}),
+        )
+
+        assert result.ok is True
+        assert result.data["truncated"] is True
+        assert result.data["content"].startswith("line_1")
+        assert len(result.data["content"]) <= 4003
+        assert result.data["next_cursor"].startswith("line:")
+        assert result.data["summary"]["artifact_id"] == "code-large"
+
+    _run(run())
+
+
+def test_artifact_read_range_uses_cursor_for_followup_chunk():
+    async def run():
+        large_code = "\n".join(f"line_{index} = {index}" for index in range(1, 200))
+        message = ChatMessage(
+            id=51,
+            session_id=1,
+            sender="Codex",
+            avatar="C",
+            content="large",
+            is_user=False,
+            artifact={
+                "id": "code-large",
+                "type": "code",
+                "filename": "large.py",
+                "language": "python",
+                "code": large_code,
+            },
+        )
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(
+                session_id=1,
+                message_id=99,
+                agent="Tiny",
+                db_session=_ArtifactDb([message]),
+                model_capabilities={"provider": "vllm", "context_window": 8000, "max_inline_chars": 1200},
+            ),
+            ToolInvocation(
+                id="t1",
+                name="artifact.read",
+                arguments={"artifact_id": "code-large", "mode": "range", "cursor": "line:50", "end_line": 60},
+            ),
+        )
+
+        assert result.ok is True
+        assert result.data["range"] == {"start_line": 50, "end_line": 60}
+        assert "line_50 = 50" in result.data["content"]
+        assert "line_49 = 49" not in result.data["content"]
+        assert result.data["next_cursor"] == "line:61"
+
+    _run(run())
+
+
+def test_artifact_read_full_can_be_requested_for_long_context_models():
+    async def run():
+        body = "\n".join(f"line_{index} = {index}" for index in range(1, 1200))
+        message = ChatMessage(
+            id=52,
+            session_id=1,
+            sender="Codex",
+            avatar="C",
+            content="long",
+            is_user=False,
+            artifact={
+                "id": "code-long",
+                "type": "code",
+                "filename": "long.py",
+                "language": "python",
+                "code": body,
+            },
+        )
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(
+                session_id=1,
+                message_id=99,
+                agent="LongContext",
+                db_session=_ArtifactDb([message]),
+                model_capabilities={"provider": "openai", "model": "gpt-4.1", "context_window": 1_000_000, "max_inline_chars": 240_000},
+            ),
+            ToolInvocation(id="t1", name="artifact.read", arguments={"artifact_id": "code-long", "mode": "auto"}),
+        )
+
+        assert result.ok is True
+        assert result.data["truncated"] is False
+        assert "line_1199 = 1199" in result.data["content"]
+        assert result.data["model_capabilities"]["context_window"] == 1_000_000
+
+    _run(run())
+
+
+def test_artifact_read_model_message_compacts_oversized_data():
+    async def run():
+        body = "\n".join(f"line_{index} = {index}" for index in range(1, 4000))
+        message = ChatMessage(
+            id=53,
+            session_id=1,
+            sender="Codex",
+            avatar="C",
+            content="large",
+            is_user=False,
+            artifact={
+                "id": "code-large",
+                "type": "code",
+                "filename": "large.py",
+                "language": "python",
+                "code": body,
+            },
+        )
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(
+                session_id=1,
+                message_id=99,
+                agent="Tiny",
+                db_session=_ArtifactDb([message]),
+                model_capabilities={"provider": "openai_compatible", "context_window": 16_000, "max_inline_chars": 12_000},
+            ),
+            ToolInvocation(id="t1", name="artifact.read", arguments={"artifact_id": "code-large", "mode": "full"}),
+        )
+
+        model_message = result.to_model_message(ToolInvocation(id="t1", name="artifact.read"))
+
+        assert len(model_message["content"]) < TOOL_MODEL_DATA_CHAR_LIMIT + 4000
+        assert "model_data_truncated" in model_message["content"]
+        assert "next_cursor" in model_message["content"] or "context_warning" in model_message["content"]
 
     _run(run())
 

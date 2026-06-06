@@ -23,6 +23,9 @@ class ToolError(Exception):
     """Raised for validation, policy, or runtime failures in tool execution."""
 
 
+TOOL_MODEL_DATA_CHAR_LIMIT = 8_000
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str
@@ -70,11 +73,12 @@ class ToolResult:
         return f"{text[:limit].rstrip()}..."
 
     def to_model_message(self, invocation: ToolInvocation) -> dict[str, Any]:
+        model_data = self._model_data()
         payload = {
             "ok": self.ok,
             "tool": invocation.name,
             "content": self.summary(),
-            "data": self.data,
+            "data": model_data,
         }
         if self.artifact:
             payload["artifact"] = {
@@ -98,6 +102,12 @@ class ToolResult:
             "sender": "AgentHub",
         }
 
+    def _model_data(self) -> dict[str, Any]:
+        text = json.dumps(self.data, ensure_ascii=False)
+        if len(text) <= TOOL_MODEL_DATA_CHAR_LIMIT:
+            return self.data
+        return _compact_tool_data(self.data)
+
 
 @dataclass(slots=True)
 class ToolContext:
@@ -107,6 +117,7 @@ class ToolContext:
     db_session: Any
     task_id: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
+    model_capabilities: dict[str, Any] = field(default_factory=dict)
 
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], ToolResult | Awaitable[ToolResult]]
@@ -211,3 +222,48 @@ def compact_json(value: Any, *, limit: int = 1200) -> str:
     if len(text) <= limit:
         return text
     return f"{text[:limit].rstrip()}..."
+
+
+def _compact_tool_data(data: dict[str, Any]) -> dict[str, Any]:
+    compact: dict[str, Any] = {}
+    for key, value in (data or {}).items():
+        if key == "content" and isinstance(value, str):
+            compact[key] = _clip_text(value, 2000)
+            compact["content_truncated_for_model"] = True
+            continue
+        if key == "summary":
+            compact[key] = value
+            continue
+        if key in {"id", "type", "title", "filename", "language", "mimeType", "encoding", "message_id", "read_mode", "range", "truncated", "next_cursor", "reason", "size_chars", "line_count", "model_capabilities", "native_file", "preview"}:
+            compact[key] = value
+            continue
+        if isinstance(value, str):
+            compact[key] = _clip_text(value, 800)
+        elif isinstance(value, (int, float, bool)) or value is None:
+            compact[key] = value
+        elif isinstance(value, dict):
+            compact[key] = _compact_nested(value, 2000)
+        elif isinstance(value, list):
+            compact[key] = value[:20]
+    compact["model_data_truncated"] = True
+    return compact
+
+
+def _compact_nested(value: dict[str, Any], limit: int) -> dict[str, Any]:
+    text = json.dumps(value, ensure_ascii=False)
+    if len(text) <= limit:
+        return value
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if isinstance(item, str):
+            result[key] = _clip_text(item, 600)
+        elif isinstance(item, list):
+            result[key] = item[:12]
+        else:
+            result[key] = item
+    result["truncated"] = True
+    return result
+
+
+def _clip_text(value: str, limit: int) -> str:
+    return value if len(value) <= limit else f"{value[:limit].rstrip()}..."

@@ -37,6 +37,12 @@ def build_default_registry() -> ToolRegistry:
                     "artifact_id": {"type": "string"},
                     "filename": {"type": "string"},
                     "latest": {"type": "boolean", "default": True},
+                    "mode": {"type": "string", "enum": ["auto", "summary", "range", "full", "native_file"], "default": "auto"},
+                    "max_chars": {"type": "integer"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
+                    "cursor": {"type": "string"},
+                    "summary_only": {"type": "boolean", "default": False},
                 },
                 "additionalProperties": False,
             },
@@ -189,13 +195,12 @@ async def artifact_read(context: ToolContext, args: dict[str, Any]) -> ToolResul
     artifact = _pick_artifact(message.artifact, args.get("artifact_id"), args.get("filename"))
     if artifact is None:
         return ToolResult(ok=False, content="No matching artifact found.", error="artifact not found")
-    body = _artifact_body(artifact)
     payload = {key: artifact.get(key) for key in ("id", "type", "title", "filename", "language", "mimeType", "encoding") if artifact.get(key)}
     payload["message_id"] = message.id
-    payload["content"] = body
+    payload.update(_read_artifact_payload(context, artifact, args))
     return ToolResult(
         ok=True,
-        content=f"Read artifact {payload.get('filename') or payload.get('title') or payload.get('id')}.",
+        content=_artifact_read_result_summary(payload),
         data=payload,
     )
 
@@ -575,6 +580,206 @@ def _artifact_items(container: Any) -> list[dict[str, Any]]:
 
 def _artifact_body(artifact: dict[str, Any]) -> str:
     return _first_non_empty_text(artifact.get("code"), artifact.get("content"))
+
+
+def _read_artifact_payload(context: ToolContext, artifact: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    body = _artifact_body(artifact)
+    lines = body.splitlines()
+    mode = str(args.get("mode") or "auto").strip().lower()
+    if mode not in {"auto", "summary", "range", "full", "native_file"}:
+        mode = "auto"
+    if args.get("summary_only") is True:
+        mode = "summary"
+
+    capabilities = dict(context.model_capabilities or {})
+    inline_limit = _artifact_read_inline_limit(capabilities, args)
+    is_binary = str(artifact.get("encoding") or "").lower() == "base64"
+    artifact_type = str(artifact.get("type") or "").lower()
+    total_chars = len(body)
+    total_lines = len(lines)
+
+    payload: dict[str, Any] = {
+        "read_mode": mode,
+        "size_chars": total_chars,
+        "line_count": total_lines,
+        "model_capabilities": _public_capabilities(capabilities),
+    }
+
+    if mode == "native_file":
+        payload["content"] = ""
+        payload["summary"] = _artifact_summary(artifact, body)
+        payload["native_file"] = {
+            "available": bool(capabilities.get("supports_native_files")),
+            "reason": "provider-native file input is not wired yet" if not capabilities.get("supports_native_files") else "adapter may use artifact_id to attach this artifact natively",
+            "artifact_id": artifact.get("id"),
+            "artifact_type": artifact_type,
+        }
+        payload["truncated"] = True
+        return payload
+
+    if is_binary:
+        payload["content"] = ""
+        payload["summary"] = _artifact_summary(artifact, body)
+        payload["truncated"] = True
+        payload["reason"] = "binary artifact content is not inlined into model context"
+        if isinstance(artifact.get("preview"), dict):
+            payload["preview"] = _pptx_preview_public_meta(artifact.get("preview"))
+        return payload
+
+    if mode == "summary":
+        payload["content"] = ""
+        payload["summary"] = _artifact_summary(artifact, body)
+        payload["truncated"] = total_chars > 0
+        payload["next_cursor"] = _line_cursor(1) if total_lines else ""
+        return payload
+
+    if mode == "range" or _has_range_args(args):
+        start_line, end_line = _line_range_from_args(args, total_lines, inline_limit)
+        content = _slice_lines(lines, start_line, end_line, inline_limit)
+        payload.update(
+            {
+                "content": content,
+                "range": {"start_line": start_line, "end_line": end_line},
+                "truncated": start_line > 1 or end_line < total_lines,
+                "next_cursor": _line_cursor(end_line + 1) if end_line < total_lines else "",
+            }
+        )
+        if payload["truncated"]:
+            payload["summary"] = _artifact_summary(artifact, body)
+        return payload
+
+    if mode == "full" or total_chars <= inline_limit:
+        payload["content"] = body
+        payload["truncated"] = False
+        if mode == "full" and total_chars > inline_limit:
+            payload["context_warning"] = f"Full artifact is {total_chars} chars, above recommended inline budget {inline_limit}."
+        return payload
+
+    start_line, end_line = _auto_line_range(lines, inline_limit)
+    payload.update(
+        {
+            "content": _slice_lines(lines, start_line, end_line, inline_limit),
+            "range": {"start_line": start_line, "end_line": end_line},
+            "summary": _artifact_summary(artifact, body),
+            "truncated": True,
+            "next_cursor": _line_cursor(end_line + 1) if end_line < total_lines else "",
+            "reason": f"artifact exceeds inline budget for this model ({total_chars} chars > {inline_limit})",
+        }
+    )
+    return payload
+
+
+def _artifact_read_result_summary(payload: dict[str, Any]) -> str:
+    name = payload.get("filename") or payload.get("title") or payload.get("id") or "artifact"
+    if payload.get("truncated"):
+        range_info = payload.get("range") or {}
+        if range_info:
+            return f"Read artifact {name} partially, lines {range_info.get('start_line')}-{range_info.get('end_line')}."
+        return f"Read artifact {name} summary."
+    return f"Read artifact {name}."
+
+
+def _artifact_read_inline_limit(capabilities: dict[str, Any], args: dict[str, Any]) -> int:
+    requested = _positive_int_or_none(args.get("max_chars"))
+    default_limit = _positive_int_or_none(capabilities.get("max_inline_chars")) or 24_000
+    if requested is None:
+        return default_limit
+    return max(1_000, min(requested, default_limit))
+
+
+def _public_capabilities(capabilities: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: capabilities.get(key)
+        for key in (
+            "provider",
+            "model",
+            "context_window",
+            "max_inline_chars",
+            "supports_images",
+            "supports_documents",
+            "supports_native_files",
+        )
+        if capabilities.get(key) is not None
+    }
+
+
+def _artifact_summary(artifact: dict[str, Any], body: str) -> dict[str, Any]:
+    lines = body.splitlines()
+    non_empty = [line.strip() for line in lines if line.strip()]
+    head = "\n".join(lines[:20])
+    return {
+        "artifact_id": artifact.get("id"),
+        "filename": artifact.get("filename"),
+        "type": artifact.get("type"),
+        "language": artifact.get("language"),
+        "size_chars": len(body),
+        "line_count": len(lines),
+        "head": _clip(head, 1600),
+        "outline": _outline_from_lines(non_empty),
+    }
+
+
+def _outline_from_lines(lines: list[str]) -> list[str]:
+    outline: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(("#", "class ", "def ", "function ", "const ", "let ", "var ", "<h1", "<h2", "<title")):
+            outline.append(_clip(stripped, 180))
+        if len(outline) >= 24:
+            break
+    if not outline:
+        outline = [_clip(line, 180) for line in lines[:8]]
+    return outline
+
+
+def _has_range_args(args: dict[str, Any]) -> bool:
+    return (
+        _positive_int_or_none(args.get("start_line")) is not None
+        or _positive_int_or_none(args.get("end_line")) is not None
+        or bool(str(args.get("cursor") or "").strip())
+    )
+
+
+def _line_range_from_args(args: dict[str, Any], total_lines: int, inline_limit: int) -> tuple[int, int]:
+    cursor_line = _line_from_cursor(str(args.get("cursor") or ""))
+    start_line = _positive_int_or_none(args.get("start_line")) or cursor_line or 1
+    end_line = _positive_int_or_none(args.get("end_line"))
+    start_line = min(max(start_line, 1), max(total_lines, 1))
+    if end_line is None:
+        end_line = _bounded_end_line(start_line, total_lines, inline_limit)
+    else:
+        end_line = min(max(end_line, start_line), max(total_lines, start_line))
+    return start_line, end_line
+
+
+def _auto_line_range(lines: list[str], inline_limit: int) -> tuple[int, int]:
+    return 1, _bounded_end_line(1, len(lines), inline_limit)
+
+
+def _bounded_end_line(start_line: int, total_lines: int, inline_limit: int) -> int:
+    if total_lines <= 0:
+        return 0
+    # A conservative line-count fallback; the exact char budget is enforced by
+    # slicing below, so very long lines still cannot overrun the inline budget.
+    return min(total_lines, start_line + max(20, inline_limit // 80) - 1)
+
+
+def _slice_lines(lines: list[str], start_line: int, end_line: int, max_chars: int | None = None) -> str:
+    if not lines or end_line <= 0:
+        return ""
+    chunk = "\n".join(lines[start_line - 1 : end_line])
+    if max_chars and len(chunk) > max_chars:
+        return f"{chunk[:max_chars].rstrip()}..."
+    return chunk
+
+
+def _line_cursor(line_no: int) -> str:
+    return f"line:{max(1, line_no)}"
+
+
+def _line_from_cursor(cursor: str) -> int | None:
+    match = re.match(r"^\s*line:(\d+)\s*$", cursor or "")
+    return int(match.group(1)) if match else None
 
 
 def _normalize_artifact_args(args: dict[str, Any]) -> dict[str, Any]:

@@ -107,6 +107,7 @@ def extract_thinking(raw: str) -> tuple[str, str, bool]:
 _FENCE_RE = re.compile(r"```(?P<header>[^\n`]*)\n(?P<body>.*?)```", re.DOTALL)
 
 _LEAKED_MARKER = "[AgentHub artifact context]"
+_ARTIFACT_CONTEXT_INLINE_LIMIT = 2400
 
 
 def _find_leaked_context_blocks(content: str) -> list[tuple[int, int, str]]:
@@ -1020,8 +1021,26 @@ def _artifact_prompt_payload(artifact: dict[str, Any]) -> dict[str, Any]:
     }
     body = artifact.get("code") if artifact.get("code") is not None else artifact.get("content")
     if body:
-        payload["content"] = body
+        text = str(body)
+        payload["size_chars"] = len(text)
+        payload["line_count"] = len(text.splitlines())
+        if len(text) <= _ARTIFACT_CONTEXT_INLINE_LIMIT and str(artifact.get("encoding") or "").lower() != "base64":
+            payload["content"] = text
+        else:
+            payload["content_preview"] = _clip_prompt_text(text, _ARTIFACT_CONTEXT_INLINE_LIMIT)
+            payload["content_truncated"] = True
+            payload["read_hint"] = {
+                "tool": "artifact.read",
+                "arguments": {
+                    "artifact_id": artifact.get("id"),
+                    "mode": "auto",
+                },
+            }
     return payload
+
+
+def _clip_prompt_text(value: str, limit: int) -> str:
+    return value if len(value) <= limit else f"{value[:limit].rstrip()}..."
 
 
 def _load_json_payload(body: str) -> Any | None:

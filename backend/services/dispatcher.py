@@ -29,6 +29,7 @@ from .pm.scheduler import PMScheduler, build_final_summary_note, build_plan_anal
 from .pm.schema import Strategy, Task, TaskGraph, TaskPlan
 from .pm.validator import ValidationError as PMValidationError
 from .pm.validator import validate_plan, validate_task_graph
+from .model_capabilities import infer_model_capabilities
 from .tools import ToolContext, ToolError, ToolExecutor, ToolInvocation, ToolResult, build_default_registry
 
 
@@ -1242,6 +1243,7 @@ class AgentDispatcher:
             db_session=db_session,
             task_id=task_id,
             history=history,
+            model_capabilities=infer_model_capabilities(agent_meta, agent_name=model_name).to_dict(),
         )
         round_no = 0
         final_raw_buffer = ""

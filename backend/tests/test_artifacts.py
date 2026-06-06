@@ -1,9 +1,27 @@
 import unittest
 
-from backend.services.artifacts import parse_agent_output, stream_agent_output
+from backend.services.artifacts import content_with_artifact_context, parse_agent_output, stream_agent_output
 
 
 class ArtifactParserTests(unittest.TestCase):
+    def test_large_artifact_context_uses_preview_and_read_hint(self):
+        body = "\n".join(f"line_{index} = {index}" for index in range(1, 1000))
+        content = content_with_artifact_context(
+            "created",
+            {
+                "id": "code-large",
+                "type": "code",
+                "filename": "large.py",
+                "language": "python",
+                "code": body,
+            },
+        )
+
+        self.assertIn("content_preview", content)
+        self.assertIn("content_truncated", content)
+        self.assertIn("artifact.read", content)
+        self.assertLess(len(content), len(body))
+
     def test_shell_code_fences_stay_in_message_body(self):
         parsed = parse_agent_output(
             "常用命令：\n\n"
