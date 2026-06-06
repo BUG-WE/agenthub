@@ -221,12 +221,38 @@ function normalizeToolCallEvent(data) {
   }
 }
 
+function taskStatusSteps(status) {
+  if (!status) return []
+  if (Array.isArray(status)) return status
+  return Array.isArray(status.steps) ? status.steps : []
+}
+
+function taskStatusHasStep(status, values) {
+  const wanted = new Set(values)
+  return taskStatusSteps(status).some(step => wanted.has(step?.status))
+}
+
+function taskStatusIsProcessing(status) {
+  return taskStatusHasStep(status, ['processing', 'running'])
+}
+
+function taskStatusIsFailed(status) {
+  return taskStatusHasStep(status, ['failed', 'blocked'])
+}
+
 function messageLooksLive(message) {
-  return Boolean(message?.streaming || message?.taskStatus)
+  return Boolean(message?.streaming || taskStatusIsProcessing(message?.taskStatus))
+}
+
+function sessionStatusForAssistantMessage(message) {
+  if (message?.streaming || taskStatusIsProcessing(message?.taskStatus)) return 'processing'
+  if (taskStatusIsFailed(message?.taskStatus)) return 'failed'
+  return 'success'
 }
 
 function mergeFetchedMessage(existing, fetched) {
   if (!existing) return fetched
+  if (!fetched) return existing
   if (messageLooksLive(existing) && !messageLooksLive(fetched)) return fetched
   return {
     ...existing,
@@ -494,8 +520,7 @@ export default function App() {
     })
 
     if (!data.is_user) {
-      const stillStreaming = Boolean(data.streaming) || Boolean(data.task_status)
-      updateSessionStatus(sessionId, stillStreaming ? 'processing' : 'success')
+      updateSessionStatus(sessionId, sessionStatusForAssistantMessage(normalized))
     }
 
     if (data.content) {
