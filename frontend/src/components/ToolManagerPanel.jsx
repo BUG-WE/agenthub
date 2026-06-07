@@ -20,7 +20,7 @@ function formatDuration(ms) {
   return `${(value / 1000).toFixed(value < 10000 ? 1 : 0)}s`
 }
 
-const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
+export const ToolManagerSettings = memo(function ToolManagerSettings({ active = true, onClose = null, className = '' }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -38,8 +38,8 @@ const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
   }, [])
 
   useEffect(() => {
-    if (open) load()
-  }, [open, load])
+    if (active) load()
+  }, [active, load])
 
   const tools = data?.tools || []
   const stats = data?.stats || {}
@@ -47,31 +47,28 @@ const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
   const recentCalls = data?.recent_calls || []
 
   return (
-    <div
-      className={`flex h-screen min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#dee0e3] bg-white shadow-2xl transition-[width,opacity] duration-200 ease-out ${
-        open ? 'w-[420px] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
-      }`}
-    >
-      <div className="flex h-full w-[420px] min-h-0 flex-col">
-        <div className="flex shrink-0 items-center justify-between border-b border-[#dee0e3] px-5 py-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal size={16} className="shrink-0 text-slate-500" />
-              <h3 className="truncate text-[14px] font-semibold text-slate-800">工具配置</h3>
-            </div>
-            <p className="mt-0.5 text-[11px] text-slate-400">{tools.length || 0} 个内置工具</p>
+    <section className={`space-y-2 ${className}`}>
+      <div className="flex items-center justify-between gap-3 px-1">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal size={14} className="shrink-0 text-slate-400" />
+            <h3 className="truncate text-[12px] font-semibold text-slate-600">工具配置</h3>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button onClick={load} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600" title="刷新">
-              <RefreshCcw size={15} className={loading ? 'animate-spin' : ''} />
-            </button>
+          <p className="mt-0.5 text-[11px] text-slate-400">{tools.length || 0} 个内置工具</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button onClick={load} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600" title="刷新">
+            <RefreshCcw size={15} className={loading ? 'animate-spin' : ''} />
+          </button>
+          {onClose && (
             <button onClick={onClose} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600" title="关闭">
               <X size={16} />
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div className="rounded-lg border border-[#dee0e3] bg-white px-4 py-4">
           {error && <div className="mb-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-[12px] text-red-600">{error}</div>}
           {loading && !data ? (
             <div className="flex items-center gap-2 rounded-lg border border-[#dee0e3] bg-[#f8f9fb] px-3 py-3 text-[12px] text-slate-500">
@@ -85,7 +82,7 @@ const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">依赖健康</div>
                   <span className="text-[11px] text-slate-400">{dependencies.filter(item => item.ok).length}/{dependencies.length} 可用</span>
                 </div>
-                <div className="space-y-2">
+                <div className="grid grid-cols-1 gap-2 lg:grid-cols-2 xl:grid-cols-3">
                   {dependencies.map(item => (
                     <div key={`${item.name}-${item.feature}`} className="rounded-lg border border-[#dee0e3] bg-[#f8f9fb] px-3 py-2">
                       <div className="flex items-center justify-between gap-2">
@@ -105,7 +102,7 @@ const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
 
               <section>
                 <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">内置工具</div>
-                <div className="space-y-2">
+                <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
                   {tools.map(tool => {
                     const itemStats = stats[tool.name] || {}
                     return (
@@ -133,7 +130,7 @@ const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
                 {recentCalls.length === 0 ? (
                   <div className="rounded-lg border border-[#dee0e3] bg-[#f8f9fb] px-3 py-4 text-center text-[12px] text-slate-400">暂无调用记录</div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
                     {recentCalls.slice(0, 8).map(call => (
                       <div key={call.id} className="rounded-lg border border-[#dee0e3] bg-[#f8f9fb] px-3 py-2">
                         <div className="flex items-center justify-between gap-2">
@@ -155,6 +152,19 @@ const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
             </div>
           )}
         </div>
+    </section>
+  )
+})
+
+const ToolManagerPanel = memo(function ToolManagerPanel({ open, onClose }) {
+  return (
+    <div
+      className={`flex h-screen min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#dee0e3] bg-white shadow-2xl transition-[width,opacity] duration-200 ease-out ${
+        open ? 'w-[420px] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
+      }`}
+    >
+      <div className="h-full w-[420px] min-h-0 overflow-y-auto px-5 py-4">
+        <ToolManagerSettings active={open} onClose={onClose} />
       </div>
     </div>
   )

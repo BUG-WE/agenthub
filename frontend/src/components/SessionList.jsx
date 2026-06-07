@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { fetchCliInfo } from '../api'
+import PlatformSettingsPanel, { DEFAULT_PLATFORM_SETTINGS, normalizePlatformSettings } from './PlatformSettingsPanel'
 import {
   Archive,
   Bot,
@@ -24,6 +25,8 @@ import {
   X,
 } from 'lucide-react'
 
+const PLATFORM_SETTINGS_STORAGE_KEY = 'agenthub.platformSettings'
+
 function StatusDot({ status }) {
   const base = 'inline-block w-2 h-2 rounded-full shrink-0'
   const labels = {
@@ -45,6 +48,23 @@ function formatUnreadCount(value) {
   const count = Number(value || 0)
   if (count <= 0) return ''
   return count > 99 ? '99+' : String(count)
+}
+
+function readStoredPlatformSettings() {
+  try {
+    const raw = window.localStorage.getItem(PLATFORM_SETTINGS_STORAGE_KEY)
+    return raw ? normalizePlatformSettings(JSON.parse(raw)) : DEFAULT_PLATFORM_SETTINGS
+  } catch (err) {
+    return DEFAULT_PLATFORM_SETTINGS
+  }
+}
+
+function savePlatformSettings(settings) {
+  try {
+    window.localStorage.setItem(PLATFORM_SETTINGS_STORAGE_KEY, JSON.stringify(settings))
+  } catch (err) {
+    // Local storage can be unavailable in private or restricted environments.
+  }
 }
 
 function TaskActionsMenu({ task, onRename, onArchive, onRestore, onTogglePin, onDelete, onClose }) {
@@ -98,7 +118,7 @@ function TaskActionsMenu({ task, onRename, onArchive, onRestore, onTogglePin, on
   )
 }
 
-function TaskRow({ task, activeId, icon, onSelect, onRename, onArchive, onRestore, onTogglePin, onDelete }) {
+function TaskRow({ task, activeId, icon, compact = false, onSelect, onRename, onArchive, onRestore, onTogglePin, onDelete }) {
   const [showActions, setShowActions] = useState(false)
   const isActive = activeId === task.id
 
@@ -111,7 +131,7 @@ function TaskRow({ task, activeId, icon, onSelect, onRename, onArchive, onRestor
       >
         <button
           onClick={() => onSelect(task.id)}
-          className="min-w-0 flex-1 flex items-center gap-2.5 px-2.5 py-2 text-left"
+          className={`min-w-0 flex-1 flex items-center gap-2.5 px-2.5 ${compact ? 'py-1.5' : 'py-2'} text-left`}
         >
           {icon(isActive)}
           {task.pinned && <Pin size={11} className={isActive ? 'text-[#3370ff]' : 'text-slate-400'} />}
@@ -875,13 +895,13 @@ function CliSetupHint({ provider, runtimeConfig, onUpdateRuntimeAgentConfig }) {
   )
 }
 
-function QuickCreateMenu({ onChat, onGroup, onContact, onTools }) {
+function QuickCreateMenu({ onChat, onGroup, onContact, onTools, showTools = true }) {
   const items = [
     { label: '新建单聊', description: '选择一个 Agent 开始对话', icon: <MessageCircle size={15} />, action: onChat },
     { label: '新建群聊', description: '选择多个 Agent 协作', icon: <Users size={15} />, action: onGroup },
     { label: '添加联系人', description: '配置自定义 Agent API', icon: <KeyRound size={15} />, action: onContact },
-    { label: '工具配置', description: '管理工具与依赖状态', icon: <Settings2 size={15} />, action: onTools },
-  ]
+    showTools ? { label: '工具配置', description: '管理工具与依赖状态', icon: <Settings2 size={15} />, action: onTools } : null,
+  ].filter(Boolean)
 
   return (
     <div className="absolute right-4 top-14 z-40 w-[220px] rounded-xl border border-[#dee0e3] bg-white shadow-xl p-1.5">
@@ -925,7 +945,7 @@ export default function SessionList({
   onRestoreSession,
   onTogglePinSession,
   onDeleteSession,
-  onOpenTools,
+  settingsPanelRequest = 0,
 }) {
   const [search, setSearch] = useState('')
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -933,8 +953,20 @@ export default function SessionList({
   const [showGroupModal, setShowGroupModal] = useState(false)
   const [showAddAgentModal, setShowAddAgentModal] = useState(false)
   const [showCreateMenu, setShowCreateMenu] = useState(false)
+  const [showSettingsPanel, setShowSettingsPanel] = useState(false)
+  const [settingsSectionRequest, setSettingsSectionRequest] = useState(null)
   const [detailAgentId, setDetailAgentId] = useState(null)
   const [targetAgentId, setTargetAgentId] = useState(null)
+  const [platformSettings, setPlatformSettings] = useState(() => readStoredPlatformSettings())
+  const sidebarCompact = platformSettings.sidebarDensity === 'compact'
+
+  useEffect(() => {
+    if (!settingsPanelRequest) return
+    setShowCreateMenu(false)
+    setDetailAgentId(null)
+    setSettingsSectionRequest(settingsPanelRequest)
+    setShowSettingsPanel(true)
+  }, [settingsPanelRequest?.id])
 
   const normalizedSearch = search.trim().toLowerCase()
   const sortedSessions = [...sessions].sort((a, b) => {
@@ -972,6 +1004,7 @@ export default function SessionList({
 
   const groupSessions = sortedSessions
     .filter(session => session.parent_agent_id === 'orchestrator_group')
+    .filter(session => platformSettings.showArchivedTasks || session.status !== 'archived')
     .filter(session => sessionMatchesSearch(session, { name: '群聊', tags: ['群聊'] }))
   const detailAgent = agents.find(agent => agent.id === detailAgentId)
 
@@ -981,26 +1014,64 @@ export default function SessionList({
   }
 
   const handleCreateClick = (agentId) => {
+    setShowSettingsPanel(false)
     setTargetAgentId(agentId)
     setShowCreateModal(true)
   }
 
+  const handlePlatformSettingChange = (key, value) => {
+    setPlatformSettings(prev => {
+      const next = normalizePlatformSettings({ ...prev, [key]: value })
+      savePlatformSettings(next)
+      return next
+    })
+  }
+
+  const handleResetPlatformSettings = () => {
+    const next = normalizePlatformSettings(DEFAULT_PLATFORM_SETTINGS)
+    setPlatformSettings(next)
+    savePlatformSettings(next)
+  }
+
+  const openSettingsPanel = () => {
+    setShowCreateMenu(false)
+    setDetailAgentId(null)
+    setSettingsSectionRequest(null)
+    setShowSettingsPanel(true)
+  }
+
+  const openAddAgentFromSettings = () => {
+    setShowSettingsPanel(false)
+    setShowCreateMenu(false)
+    setShowAddAgentModal(true)
+  }
+
   return (
     <div className="relative h-full min-h-0 shrink-0">
-      <div className="w-[280px] border-r border-[#dee0e3] flex flex-col bg-[#f5f6f7] shrink-0 relative">
+      <div className="h-full min-h-0 w-[280px] border-r border-[#dee0e3] flex flex-col bg-[#f5f6f7] shrink-0 relative">
         <div className="px-4 pt-5 pb-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[#3370ff] flex items-center justify-center shadow-sm shadow-blue-200">
+              <button
+                type="button"
+                onClick={openSettingsPanel}
+                className={`w-8 h-8 rounded-lg bg-[#3370ff] flex items-center justify-center shadow-sm shadow-blue-200 transition-all hover:bg-[#2860e1] hover:shadow-md ${
+                  showSettingsPanel ? 'ring-2 ring-blue-100' : ''
+                }`}
+                title="打开平台设置"
+              >
                 <Sparkles size={15} className="text-white" />
-              </div>
+              </button>
               <div>
                 <h1 className="text-[15px] font-semibold text-slate-800 leading-tight">AgentHub</h1>
                 <p className="text-[11px] text-slate-400">多 Agent 协作平台</p>
               </div>
             </div>
             <button
-              onClick={() => setShowCreateMenu(prev => !prev)}
+              onClick={() => {
+                setShowSettingsPanel(false)
+                setShowCreateMenu(prev => !prev)
+              }}
               className="p-1.5 rounded-lg bg-white border border-[#dee0e3] hover:border-[#3370ff] hover:text-[#3370ff] text-slate-400 transition-all shadow-sm"
               title="新建"
             >
@@ -1012,7 +1083,8 @@ export default function SessionList({
               onChat={() => openModal(() => setShowChatPicker(true))}
               onGroup={() => openModal(() => setShowGroupModal(true))}
               onContact={() => openModal(() => setShowAddAgentModal(true))}
-              onTools={() => openModal(() => onOpenTools?.())}
+              onTools={() => openModal(() => setShowSettingsPanel(true))}
+              showTools={platformSettings.showToolShortcut}
             />
           )}
         </div>
@@ -1029,142 +1101,153 @@ export default function SessionList({
           </div>
         </div>
 
-        <div className="px-4 py-1.5">
-          <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">AI 联系人</span>
-        </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 px-4 py-1.5">
+            <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">AI 联系人</span>
+          </div>
 
-        <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
-          {agents.map(agent => {
-            const allAgentTasks = sortedSessions
-              .filter(session => session.parent_agent_id === agent.id)
-            const tasks = allAgentTasks
-              .filter(session => sessionMatchesSearch(session, agent))
-            if (!agentMatchesSearch(agent, tasks)) return null
-            const isExpanded = expandedAgentId === agent.id
-            const hasActive = tasks.some(task => task.id === activeId)
-            const isAgentActive = activeAgentId === agent.id
-            const unreadCount = allAgentTasks.reduce((sum, task) => sum + Number(task.unread || 0), 0)
-            const unreadLabel = formatUnreadCount(unreadCount)
+          <div className="sidebar-scroll min-h-[140px] flex-1 overflow-y-auto px-2 pb-2 space-y-0.5 [scrollbar-gutter:stable]">
+            {agents.map(agent => {
+              const allAgentTasks = sortedSessions
+                .filter(session => session.parent_agent_id === agent.id)
+                .filter(session => platformSettings.showArchivedTasks || session.status !== 'archived')
+              const tasks = allAgentTasks
+                .filter(session => sessionMatchesSearch(session, agent))
+              if (!platformSettings.showEmptyAgents && allAgentTasks.length === 0 && !normalizedSearch) return null
+              if (!agentMatchesSearch(agent, tasks)) return null
+              const isExpanded = expandedAgentId === agent.id
+              const hasActive = tasks.some(task => task.id === activeId)
+              const isAgentActive = activeAgentId === agent.id
+              const unreadCount = allAgentTasks.reduce((sum, task) => sum + Number(task.unread || 0), 0)
+              const unreadLabel = platformSettings.showUnreadBadges ? formatUnreadCount(unreadCount) : ''
 
-            return (
-              <div key={agent.id}>
-                <button
-                  onClick={() => {
-                    onSelectAgent(agent.id)
-                    if (!isExpanded) onToggleAgent(agent.id)
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-xl text-left transition-all group ${
-                    hasActive || isAgentActive ? 'bg-[#e4edff]' : 'hover:bg-white/60'
-                  }`}
-                >
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    title={isExpanded ? '收起任务' : '展开任务'}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      onToggleAgent(agent.id)
+              return (
+                <div key={agent.id}>
+                  <button
+                    onClick={() => {
+                      onSelectAgent(agent.id)
+                      if (platformSettings.expandAgentOnSelect && !isExpanded) onToggleAgent(agent.id)
                     }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
+                    className={`w-full flex items-center gap-2.5 px-2.5 ${sidebarCompact ? 'py-1.5' : 'py-2.5'} rounded-xl text-left transition-all group ${
+                      hasActive || isAgentActive ? 'bg-[#e4edff]' : 'hover:bg-white/60'
+                    }`}
+                  >
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      title={isExpanded ? '收起任务' : '展开任务'}
+                      onClick={(event) => {
                         event.stopPropagation()
                         onToggleAgent(agent.id)
-                      }
-                    }}
-                    className="shrink-0 rounded-md p-0.5 hover:bg-white"
-                  >
-                    <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
-                  </span>
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    title="查看联系人详情"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setDetailAgentId(agent.id)
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onToggleAgent(agent.id)
+                        }
+                      }}
+                      className="shrink-0 rounded-md p-0.5 hover:bg-white"
+                    >
+                      <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
+                    </span>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      title="查看联系人详情"
+                      onClick={(event) => {
                         event.stopPropagation()
+                        setShowSettingsPanel(false)
                         setDetailAgentId(agent.id)
-                      }
-                    }}
-                    className="relative text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center hover:border-[#3370ff] hover:shadow-sm transition-all"
-                  >
-                    {agent.emoji}
-                    {unreadLabel && (
-                      <span className="absolute -right-1 -top-1 min-w-[15px] h-[15px] rounded-full bg-red-500 px-1 text-center text-[9px] font-semibold leading-[15px] text-white ring-2 ring-[#f5f6f7]">
-                        {unreadLabel}
-                      </span>
-                    )}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <div className={`text-[13px] font-medium truncate ${isAgentActive ? 'text-[#3370ff]' : 'text-slate-700'}`}>{agent.name}</div>
-                    <div className="flex gap-1 mt-0.5">
-                      {(agent.custom ? [agent.model || 'custom'] : agent.tags).slice(0, 2).map(tag => (
-                        <span key={tag} className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-200/70 text-slate-500 font-medium truncate max-w-[92px]">{tag}</span>
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setShowSettingsPanel(false)
+                          setDetailAgentId(agent.id)
+                        }
+                      }}
+                      className="relative text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center hover:border-[#3370ff] hover:shadow-sm transition-all"
+                    >
+                      {agent.emoji}
+                      {unreadLabel && (
+                        <span className="absolute -right-1 -top-1 min-w-[15px] h-[15px] rounded-full bg-red-500 px-1 text-center text-[9px] font-semibold leading-[15px] text-white ring-2 ring-[#f5f6f7]">
+                          {unreadLabel}
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className={`text-[13px] font-medium truncate ${isAgentActive ? 'text-[#3370ff]' : 'text-slate-700'}`}>{agent.name}</div>
+                      <div className="flex gap-1 mt-0.5">
+                        {(agent.custom ? [agent.model || 'custom'] : agent.tags).slice(0, 2).map(tag => (
+                          <span key={tag} className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-200/70 text-slate-500 font-medium truncate max-w-[92px]">{tag}</span>
+                        ))}
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-slate-400 font-medium shrink-0">{tasks.length}</span>
+                  </button>
+
+                  <div className={`transition-all duration-250 ease-out ${isExpanded ? 'max-h-[600px] opacity-100 overflow-visible' : 'max-h-0 opacity-0 overflow-hidden'}`}>
+                    <div className="ml-9 mr-1.5 mt-0.5 mb-1 space-y-0.5 border-l-2 border-[#dee0e3] pl-3">
+                      {tasks.map(task => (
+                        <TaskRow
+                          key={task.id}
+                          task={task}
+                          activeId={activeId}
+                          compact={sidebarCompact}
+                          icon={isActive => <Hash size={12} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
+                          onSelect={onSelectSession}
+                          onRename={onRenameSession}
+                          onArchive={onArchiveSession}
+                          onRestore={onRestoreSession}
+                          onTogglePin={onTogglePinSession}
+                          onDelete={onDeleteSession}
+                        />
                       ))}
+                      <button onClick={() => handleCreateClick(agent.id)} className={`w-full flex items-center gap-2.5 px-2.5 ${sidebarCompact ? 'py-1.5' : 'py-2'} rounded-lg text-left text-[13px] text-slate-400 hover:text-[#3370ff] hover:bg-white/60 transition-all`}>
+                        <Plus size={12} className="shrink-0" />
+                        <span>新建独立任务</span>
+                      </button>
                     </div>
                   </div>
-                  <span className="text-[11px] text-slate-400 font-medium shrink-0">{tasks.length}</span>
-                </button>
-
-                <div className={`transition-all duration-250 ease-out ${isExpanded ? 'max-h-[600px] opacity-100 overflow-visible' : 'max-h-0 opacity-0 overflow-hidden'}`}>
-                  <div className="ml-9 mr-1.5 mt-0.5 mb-1 space-y-0.5 border-l-2 border-[#dee0e3] pl-3">
-                    {tasks.map(task => (
-                      <TaskRow
-                        key={task.id}
-                        task={task}
-                        activeId={activeId}
-                        icon={isActive => <Hash size={12} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
-                        onSelect={onSelectSession}
-                        onRename={onRenameSession}
-                        onArchive={onArchiveSession}
-                        onRestore={onRestoreSession}
-                        onTogglePin={onTogglePinSession}
-                        onDelete={onDeleteSession}
-                      />
-                    ))}
-                    <button onClick={() => handleCreateClick(agent.id)} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[13px] text-slate-400 hover:text-[#3370ff] hover:bg-white/60 transition-all">
-                      <Plus size={12} className="shrink-0" />
-                      <span>新建独立任务</span>
-                    </button>
-                  </div>
                 </div>
-              </div>
-            )
-          })}
+              )
+            })}
+          </div>
 
-          <div className="px-3 py-2">
+          <div className="shrink-0 px-3 py-2">
             <div className="border-t border-[#dee0e3]" />
           </div>
 
-          <div className="px-2.5 py-1.5 flex items-center">
+          <div className="shrink-0 px-4 py-1.5">
             <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">群聊</span>
           </div>
 
-          {groupSessions.length === 0 ? (
-            <p className="px-4 py-3 text-[12px] text-slate-400 text-center">暂无群聊</p>
-          ) : (
-            groupSessions.map(task => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                activeId={activeId}
-                icon={isActive => <Users size={14} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
-                onSelect={onSelectSession}
-                onRename={onRenameSession}
-                onArchive={onArchiveSession}
-                onRestore={onRestoreSession}
-                onTogglePin={onTogglePinSession}
-                onDelete={onDeleteSession}
-              />
-            ))
-          )}
+          <div className="sidebar-scroll min-h-[82px] max-h-[38%] overflow-y-auto px-2 pb-2 space-y-0.5 [scrollbar-gutter:stable]">
+            {groupSessions.length === 0 ? (
+              <p className="px-4 py-3 text-[12px] text-slate-400 text-center">暂无群聊</p>
+            ) : (
+              groupSessions.map(task => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  activeId={activeId}
+                  compact={sidebarCompact}
+                  icon={isActive => <Users size={14} className={`shrink-0 ${isActive ? 'text-[#3370ff]' : 'text-slate-400'}`} />}
+                  onSelect={onSelectSession}
+                  onRename={onRenameSession}
+                  onArchive={onArchiveSession}
+                  onRestore={onRestoreSession}
+                  onTogglePin={onTogglePinSession}
+                  onDelete={onDeleteSession}
+                />
+              ))
+            )}
+          </div>
         </div>
 
+        {platformSettings.showStatusLegend && (
         <div className="px-4 py-2.5 border-t border-[#dee0e3] bg-white/50">
           <div className="flex items-center justify-center gap-3 text-[11px] text-slate-400">
             <StatusDot status="processing" />
@@ -1173,7 +1256,18 @@ export default function SessionList({
             <StatusDot status="idle" />
           </div>
         </div>
+        )}
       </div>
+
+      <PlatformSettingsPanel
+        open={showSettingsPanel}
+        settings={platformSettings}
+        sectionRequest={settingsSectionRequest}
+        onChange={handlePlatformSettingChange}
+        onReset={handleResetPlatformSettings}
+        onClose={() => setShowSettingsPanel(false)}
+        onAddAgent={openAddAgentFromSettings}
+      />
 
       {showCreateModal && (
         <CreateTaskModal

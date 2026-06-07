@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import SessionList from './components/SessionList'
 import ChatPanel from './components/ChatPanel'
-import ToolManagerPanel from './components/ToolManagerPanel'
 import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
 import { artifactIsBinaryAttachment, artifactLooksHtml } from './artifacts/artifactUtils'
@@ -307,7 +306,7 @@ export default function App() {
   const fetchedRef = useRef(new Set())
   const [drawerArtifact, setDrawerArtifact] = useState(null)
   const [drawerInitialTab, setDrawerInitialTab] = useState('preview')
-  const [showToolManager, setShowToolManager] = useState(false)
+  const [settingsPanelRequest, setSettingsPanelRequest] = useState(null)
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
   const [runtimeAgentConfig, setRuntimeAgentConfig] = useState({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
   const [dashboardByAgent, setDashboardByAgent] = useState({})
@@ -943,14 +942,13 @@ export default function App() {
 
   const handleOpenArtifact = (artifact) => {
     setPatchError(null)
-    setShowToolManager(false)
     setDrawerInitialTab(artifactLooksHtml(artifact) || artifactIsBinaryAttachment(artifact) ? 'preview' : 'editor')
     setDrawerArtifact(artifact)
   }
 
   const handleOpenTools = () => {
     setDrawerArtifact(null)
-    setShowToolManager(true)
+    setSettingsPanelRequest({ id: Date.now(), section: 'tools' })
   }
 
   const handleApplyPatch = async (diffArtifact) => {
@@ -1022,7 +1020,6 @@ export default function App() {
   const handleOpenPreview = (deployment) => {
     const artifact = findArtifactForDeployment(messages, deployment)
     if (artifact) {
-      setShowToolManager(false)
       setDrawerInitialTab('preview')
       setDrawerArtifact({ ...artifact, title: deployment.artifactTitle || artifact.title || `预览 - ${deployment.url}` })
     }
@@ -1136,7 +1133,7 @@ export default function App() {
         onRestoreSession={handleRestoreSession}
         onTogglePinSession={handleTogglePinSession}
         onDeleteSession={handleDeleteSession}
-        onOpenTools={handleOpenTools}
+        settingsPanelRequest={settingsPanelRequest}
       />
       {activeAgent ? (
         <AgentDashboard
@@ -1185,10 +1182,6 @@ export default function App() {
         onClose={() => setDrawerArtifact(null)}
         onUpdate={handleUpdateArtifact}
         applyContext={buildApplyContext(drawerArtifact, messagesBySession, patchResults, patchPending, patchError, handleApplyPatch)}
-      />
-      <ToolManagerPanel
-        open={showToolManager}
-        onClose={() => setShowToolManager(false)}
       />
     </div>
   )

@@ -23,6 +23,27 @@ body {
   background: #9ca3af;
 }
 
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #b9c0cc transparent;
+}
+
+.sidebar-scroll::-webkit-scrollbar {
+  width: 7px;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: #b9c0cc;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
 /* ArtifactDrawer slide-in animation */
 @keyframes slide-in-right {
   from {
