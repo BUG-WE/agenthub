@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Code2, Download, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pencil, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Code2, Download, Edit3, ExternalLink, FileText, Globe2, Loader2, Maximize2, Pencil, Pin, PinOff, Quote, RotateCcw } from 'lucide-react'
 import MarkdownMessage from './MarkdownMessage'
 import { HtmlThumbnail } from '../artifacts/HtmlPreview'
 import { artifactBody, artifactIsBinaryAttachment, artifactPresentationPreview, artifactSizeLabel, artifactLooksHtml } from '../artifacts/artifactUtils'
@@ -649,6 +649,8 @@ function MessageBubble({
   onReply,
   onTogglePin,
   onRegenerate,
+  onEdit,
+  onResend,
   onJumpToMessage,
 }) {
   const { sender, avatar, content, isUser, taskStatus, artifact, deployment, attachments, reasoning, replySnapshot, pinned, streaming: messageStreaming } = message
@@ -853,16 +855,22 @@ function MessageBubble({
             >
               {pinned ? <PinOff size={13} /> : <Pin size={13} />}
             </button>
-            {!isUser && (
-              <button
-                type="button"
-                onClick={() => onRegenerate?.(message)}
-                className="rounded-md p-1 text-[#9A938B] hover:bg-white hover:text-[#6B6660]"
-                title="重新生成"
-              >
-                <RotateCcw size={13} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onEdit?.(message)}
+              className="rounded-md p-1 text-[#9A938B] hover:bg-white hover:text-[#6B6660]"
+              title="编辑并重新发送"
+            >
+              <Edit3 size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onResend?.(message)}
+              className="rounded-md p-1 text-[#9A938B] hover:bg-white hover:text-[#6B6660]"
+              title="重新发送"
+            >
+              <RotateCcw size={13} />
+            </button>
             <CopyButton text={() => messagePlainText(message)} title="复制消息" />
           </div>
 

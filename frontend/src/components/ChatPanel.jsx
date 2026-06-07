@@ -18,6 +18,7 @@ import {
   Search,
   Send,
   Settings2,
+  Square,
   Trash2,
   Users,
   WifiOff,
@@ -44,6 +45,63 @@ function StatusDot({ status }) {
       aria-label={s.label}
     />
   )
+}
+
+function getWsConnectionInfo(connected, status = {}) {
+  if (connected) {
+    return {
+      label: '在线',
+      dotClass: 'bg-emerald-400',
+      bannerText: '',
+      placeholder: null,
+    }
+  }
+
+  const attemptText = status.reconnectAttempt > 0 ? `，第 ${status.reconnectAttempt} 次重连` : ''
+  switch (status.phase) {
+    case 'offline':
+      return {
+        label: '离线',
+        dotClass: 'bg-red-400',
+        bannerText: '浏览器处于离线状态，消息不会发送；网络恢复后会自动重连。',
+        placeholder: '网络离线，草稿会保留...',
+      }
+    case 'manual_reconnecting':
+      return {
+        label: '手动重连中',
+        dotClass: 'bg-amber-400 animate-pulse',
+        bannerText: '正在手动重连后端，消息草稿会保留。',
+        placeholder: '正在重连后端...',
+      }
+    case 'reconnecting':
+      return {
+        label: '重连中',
+        dotClass: 'bg-amber-400 animate-pulse',
+        bannerText: `连接已断开，正在自动重连${attemptText}；恢复前新消息不会发送。`,
+        placeholder: '正在重连后端...',
+      }
+    case 'stale':
+      return {
+        label: '连接无响应',
+        dotClass: 'bg-amber-400 animate-pulse',
+        bannerText: '心跳超时，正在重建连接；消息草稿会保留。',
+        placeholder: '连接检测中...',
+      }
+    case 'error':
+      return {
+        label: '连接错误',
+        dotClass: 'bg-red-400',
+        bannerText: status.lastError || 'WebSocket 连接异常，正在重连。',
+        placeholder: '连接异常，稍后重试...',
+      }
+    default:
+      return {
+        label: '连接中',
+        dotClass: 'bg-amber-400 animate-pulse',
+        bannerText: '正在连接后端，连接完成前消息不会发送。',
+        placeholder: '正在连接后端...',
+      }
+  }
 }
 
 function TypingSkeleton() {
@@ -86,6 +144,8 @@ const MessageList = memo(function MessageList({
   onReply,
   onTogglePin,
   onRegenerate,
+  onEdit,
+  onResend,
   onJumpToMessage,
 }) {
   return (
@@ -115,6 +175,8 @@ const MessageList = memo(function MessageList({
               onReply={onReply}
               onTogglePin={onTogglePin}
               onRegenerate={onRegenerate}
+              onEdit={onEdit}
+              onResend={onResend}
               onJumpToMessage={onJumpToMessage}
             />
           </div>
@@ -765,11 +827,15 @@ export default function ChatPanel({
   onOpenArtifact,
   onOpenPreview,
   connected,
+  wsStatus,
   onReconnect,
   onRenameSession,
   onUpdateGroupMembers,
   onTogglePinMessage,
   onRegenerateMessage,
+  onEditMessage,
+  onResendMessage,
+  onCancelGeneration,
   onSearchMessages,
   onOpenTools,
 }) {
@@ -788,6 +854,8 @@ export default function ChatPanel({
   const [highlightedMessageId, setHighlightedMessageId] = useState(null)
   const [expandedMessageIds, setExpandedMessageIds] = useState(() => new Set())
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  const [sendError, setSendError] = useState('')
+  const [editingMessage, setEditingMessage] = useState(null)
   const inputRef = useRef(null)
   const messagesScrollRef = useRef(null)
   const shouldAutoScrollRef = useRef(true)
@@ -872,6 +940,7 @@ export default function ChatPanel({
     setSearchPinnedOnly(false)
     setHighlightedMessageId(null)
     setExpandedMessageIds(new Set())
+    setEditingMessage(null)
     shouldAutoScrollRef.current = true
     setShowScrollToBottom(false)
   }, [session?.id])
@@ -883,7 +952,9 @@ export default function ChatPanel({
 
   useEffect(() => () => cancelBottomSettle(), [cancelBottomSettle])
 
-  const canSend = connected && (input.trim().length > 0 || attachments.length > 0)
+  const hasComposedMessage = input.trim().length > 0 || attachments.length > 0
+  const canSend = connected && hasComposedMessage
+  const sendButtonEnabled = hasComposedMessage
 
   const updateMentionState = (value) => {
     if (!isGroup) {
@@ -905,20 +976,107 @@ export default function ChatPanel({
   const handleInputChange = (event) => {
     const value = event.target.value
     setInput(value)
+    if (sendError) setSendError('')
     updateMentionState(value)
   }
 
-  const handleSend = () => {
-    if (!canSend) return
+  const startEditingMessage = useCallback((message) => {
+    if (!message?.isUser) return
+    setEditingMessage(message)
+    setInput(message.content || '')
+    setAttachments([])
+    setReplyTarget(null)
+    setMentionQuery(null)
+    setMentionActiveIndex(0)
+    setSendError('')
+    window.requestAnimationFrame(() => inputRef.current?.focus())
+  }, [])
+
+  const cancelEditingMessage = useCallback(() => {
+    setEditingMessage(null)
+    setInput('')
+    setAttachments([])
+    setMentionQuery(null)
+    setMentionActiveIndex(0)
+    setSendError('')
+    inputRef.current?.focus()
+  }, [])
+
+  const handleCancelGenerationClick = () => {
+    const result = onCancelGeneration?.(session?.id) || { ok: false, message: '停止功能不可用。' }
+    if (result?.ok === false) {
+      setSendError(result.message || '停止失败，请重连后再试。')
+    } else {
+      setSendError('')
+    }
+  }
+
+  const resendMessage = useCallback((message) => {
+    if (!message?.isUser) return
+    if (!connected) {
+      setSendError('连接未恢复，无法重新发送，请稍后再试。')
+      onReconnect?.()
+      return
+    }
+    setEditingMessage(null)
+    setReplyTarget(null)
+    setSendError('')
     shouldAutoScrollRef.current = true
     setShowScrollToBottom(false)
-    onSend(input.trim(), null, attachments, {
+    const result = onResendMessage?.(message.id, session?.id) || {
+      ok: false,
+      message: '重新发送功能不可用。',
+    }
+    if (result?.ok === false) {
+      setSendError(result.message || '重新发送失败，请重连后再试。')
+    }
+  }, [connected, onReconnect, onResendMessage, session?.id])
+
+  const handleSend = () => {
+    if (!hasComposedMessage) return
+    if (editingMessage) {
+      if (!connected) {
+        setSendError('连接未恢复，编辑未发送，草稿已保留。')
+        onReconnect?.()
+        return
+      }
+      shouldAutoScrollRef.current = true
+      setShowScrollToBottom(false)
+      const result = onEditMessage?.(editingMessage.id, input.trim(), session?.id) || {
+        ok: false,
+        message: '编辑功能不可用。',
+      }
+      if (result?.ok === false) {
+        setSendError(result.message || '编辑未发送，请重连后再试。')
+        return
+      }
+      setInput('')
+      setAttachments([])
+      setMentionQuery(null)
+      setReplyTarget(null)
+      setEditingMessage(null)
+      setSendError('')
+      return
+    }
+    if (!connected) {
+      setSendError('连接未恢复，消息未发送，草稿已保留。')
+      onReconnect?.()
+      return
+    }
+    shouldAutoScrollRef.current = true
+    setShowScrollToBottom(false)
+    const result = onSend(input.trim(), null, attachments, {
       replyToMessageId: replyTarget?.id,
     })
+    if (result?.ok === false) {
+      setSendError(result.message || '消息未发送，请重连后再试。')
+      return
+    }
     setInput('')
     setAttachments([])
     setMentionQuery(null)
     setReplyTarget(null)
+    setSendError('')
   }
 
   const jumpToMessage = useCallback((messageId) => {
@@ -959,6 +1117,7 @@ export default function ChatPanel({
   }, [])
 
   const handleReplyMessage = useCallback((message) => {
+    setEditingMessage(null)
     setReplyTarget(message)
     inputRef.current?.focus()
   }, [])
@@ -1105,6 +1264,7 @@ export default function ChatPanel({
   const isProcessing = session.task_status === 'processing'
   const assistantIsStillEmpty = lastMsg && !lastMsg.isUser && !lastMsg.content && !lastMsg.reasoning && !lastMsg.taskStatus && !lastMsg.artifact && !lastMsg.deployment
   const showSkeleton = isProcessing && (!lastMsg || lastMsg.isUser || assistantIsStillEmpty)
+  const wsInfo = getWsConnectionInfo(connected, wsStatus)
 
   return (
     <div className="flex-1 flex min-w-0 bg-[#fafbfc]">
@@ -1119,7 +1279,7 @@ export default function ChatPanel({
                 <StatusDot status={session.task_status} />
               </div>
               <div className="text-[12px] text-slate-400 mt-0.5 flex items-center gap-1.5 min-w-0">
-                <span className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-emerald-400' : 'bg-red-400'}`} />
+                <span className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${wsInfo.dotClass}`} title={wsInfo.label} />
                 {isGroup ? (
                   <>
                     <span className="shrink-0">🤖 Orchestrator · </span>
@@ -1181,7 +1341,7 @@ export default function ChatPanel({
           <div className="flex items-center justify-between gap-3 border-b border-amber-100 bg-amber-50 px-5 py-2 text-[12px] text-amber-700">
             <div className="flex min-w-0 items-center gap-2">
               <WifiOff size={14} className="shrink-0" />
-              <span className="truncate">连接已断开，正在自动重连；恢复前暂时无法发送新消息。</span>
+              <span className="truncate">{wsInfo.bannerText}</span>
             </div>
             <button
               onClick={onReconnect}
@@ -1281,6 +1441,8 @@ export default function ChatPanel({
             onReply={handleReplyMessage}
             onTogglePin={onTogglePinMessage}
             onRegenerate={onRegenerateMessage}
+            onEdit={startEditingMessage}
+            onResend={resendMessage}
             onJumpToMessage={jumpToMessage}
           />
           {showScrollToBottom && (
@@ -1316,11 +1478,35 @@ export default function ChatPanel({
                 </button>
               </div>
             )}
+            {editingMessage && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2">
+                <Edit3 size={13} className="shrink-0 text-[#3370ff]" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-medium text-[#3370ff]">正在编辑上一条消息</div>
+                  <div className="truncate text-[12px] text-slate-500">
+                    发送后会删除后续回答并重新生成。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={cancelEditingMessage}
+                  className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-600"
+                  title="取消编辑"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
             <AttachmentPicker
               attachments={attachments}
               onChange={setAttachments}
-              disabled={!connected}
+              disabled={!connected || Boolean(editingMessage)}
             />
+            {sendError && (
+              <div className="mb-2 rounded-lg border border-amber-100 bg-amber-50 px-3 py-1.5 text-[12px] text-amber-700">
+                {sendError}
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
                 {mentionOptions.length > 0 && (
@@ -1379,18 +1565,37 @@ export default function ChatPanel({
                   }}
                   onPaste={handlePaste}
                   onSelect={event => updateMentionState(event.currentTarget.value)}
-                  placeholder={connected ? (isGroup ? '输入消息，@成员定向回复...' : '输入消息或粘贴图片，Enter 发送...') : '正在连接后端...'}
+                  placeholder={connected ? (isGroup ? '输入消息，@成员定向回复...' : '输入消息或粘贴图片，Enter 发送...') : wsInfo.placeholder}
                   className="w-full bg-transparent text-sm text-slate-700 placeholder-slate-400 outline-none py-1"
                 />
               </div>
+              {isProcessing && (
+                <button
+                  type="button"
+                  onClick={handleCancelGenerationClick}
+                  disabled={!connected}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-all ${
+                    connected
+                      ? 'border border-red-200 bg-white text-red-600 hover:bg-red-50'
+                      : 'border border-slate-200 bg-slate-100 text-slate-400'
+                  }`}
+                  title={connected ? '终止回答' : '连接未恢复，无法终止'}
+                >
+                  <Square size={13} />
+                  停止
+                </button>
+              )}
               <button
                 onClick={handleSend}
-                disabled={!canSend}
+                disabled={!sendButtonEnabled}
                 className={`p-1.5 rounded-lg transition-all shrink-0 ${
                   canSend
                     ? 'bg-[#3370ff] text-white shadow-sm hover:bg-[#2860e1]'
-                    : 'bg-slate-200 text-slate-400'
+                    : sendButtonEnabled
+                      ? 'bg-amber-100 text-amber-700 hover:bg-amber-200'
+                      : 'bg-slate-200 text-slate-400'
                 }`}
+                title={connected ? '发送' : '连接未恢复，点击尝试重连'}
               >
                 <Send size={15} />
               </button>

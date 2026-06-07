@@ -484,6 +484,25 @@ export default function App() {
       return
     }
 
+    if (data.type === 'generation_cancelled') {
+      const sessionId = data.session_id
+      if (typeof sessionId === 'number') {
+        updateSessionStatus(sessionId, 'idle')
+        setMessagesBySession(prev => {
+          const list = prev[sessionId] || []
+          return {
+            ...prev,
+            [sessionId]: list.map(message =>
+              message.streaming
+                ? { ...message, streaming: false, taskStatus: null }
+                : message,
+            ),
+          }
+        })
+      }
+      return
+    }
+
     const sessionId = data.session_id
     if (typeof sessionId !== 'number') return
 
@@ -558,7 +577,7 @@ export default function App() {
   // when the user has switched panels. The hook reconciles diffs against the
   // backend and re-subscribes after reconnects.
   const subscribedSessionIds = useMemo(() => sessions.map(s => s.id), [sessions])
-  const { send: wsSend, connected, reconnect: reconnectWs } = useWebSocket(subscribedSessionIds, handleWsMessage)
+  const { send: wsSend, connected, reconnect: reconnectWs, status: wsStatus } = useWebSocket(subscribedSessionIds, handleWsMessage)
 
   const activeSession = useMemo(() => {
     const session = sessions.find(item => item.id === activeSessionId)
@@ -849,7 +868,8 @@ export default function App() {
     if (options.replyToMessageId) {
       payload.reply_to_message_id = options.replyToMessageId
     }
-    const sent = wsSend(payload)
+    const result = wsSend(payload)
+    const sent = result === true || result?.ok === true
 
     if (sent) {
       updateSessionStatus(sessionId, 'processing')
@@ -859,6 +879,60 @@ export default function App() {
         ),
       )
     }
+
+    return result
+  }
+
+  const handleEditMessage = (messageId, text, targetSessionId = null) => {
+    const sessionId = targetSessionId || activeSessionId
+    if (!sessionId || !messageId) return { ok: false, message: '没有可编辑的消息' }
+
+    const result = wsSend({
+      type: 'edit_message',
+      session_id: sessionId,
+      message_id: messageId,
+      content: text || '',
+    })
+    const sent = result === true || result?.ok === true
+    if (sent) {
+      updateSessionStatus(sessionId, 'processing')
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId ? { ...session, unread: 0 } : session,
+        ),
+      )
+    }
+    return result
+  }
+
+  const handleResendMessage = (messageId, targetSessionId = null) => {
+    const sessionId = targetSessionId || activeSessionId
+    if (!sessionId || !messageId) return { ok: false, message: '没有可重新发送的消息' }
+
+    const result = wsSend({
+      type: 'resend_message',
+      session_id: sessionId,
+      message_id: messageId,
+    })
+    const sent = result === true || result?.ok === true
+    if (sent) {
+      updateSessionStatus(sessionId, 'processing')
+      setSessions(prev =>
+        prev.map(session =>
+          session.id === sessionId ? { ...session, unread: 0 } : session,
+        ),
+      )
+    }
+    return result
+  }
+
+  const handleCancelGeneration = (targetSessionId = null) => {
+    const sessionId = targetSessionId || activeSessionId
+    if (!sessionId) return { ok: false, message: '没有正在处理的会话' }
+    const result = wsSend({ type: 'cancel', session_id: sessionId })
+    const sent = result === true || result?.ok === true
+    if (sent) updateSessionStatus(sessionId, 'idle')
+    return result
   }
 
   // Stash per-diff-message apply results so a re-opened drawer still shows
@@ -1082,6 +1156,7 @@ export default function App() {
           onTogglePinSession={handleTogglePinSession}
           onDeleteSession={handleDeleteSession}
           connected={connected}
+          wsStatus={wsStatus}
         />
       ) : (
         <ChatPanel
@@ -1091,11 +1166,15 @@ export default function App() {
           onOpenArtifact={handleOpenArtifact}
           onOpenPreview={handleOpenPreview}
           connected={connected}
+          wsStatus={wsStatus}
           onReconnect={reconnectWs}
           onRenameSession={handleRenameSessionTo}
           onUpdateGroupMembers={handleUpdateGroupMembers}
           onTogglePinMessage={handleTogglePinMessage}
           onRegenerateMessage={handleRegenerateMessage}
+          onEditMessage={handleEditMessage}
+          onResendMessage={handleResendMessage}
+          onCancelGeneration={handleCancelGeneration}
           onSearchMessages={handleSearchMessages}
           onOpenTools={handleOpenTools}
         />
