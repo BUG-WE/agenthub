@@ -90,7 +90,7 @@ _PROVIDER_ERROR_MARKERS = (
     "BadRequestError",
     "Error code:",
 )
-_TOOL_SYSTEM_PROMPT = """AgentHub tool protocol.
+_TOOL_SYSTEM_PROMPT_TEMPLATE = """AgentHub tool protocol.
 
 You may call tools when they help produce or inspect AgentHub session artifacts.
 Preferred path for providers that support native tool calling: use the supplied function tools.
@@ -107,14 +107,7 @@ Create a new Python artifact with artifact.write:
 ```
 
 Available V1 tool names:
-- artifact.read
-- artifact.write
-- code.diff_analyze
-- code.diff_apply_to_artifact
-- webpage.generate_or_repair_html
-- document.create_docx
-- presentation.create_pptx
-- session.search
+{available_tool_lines}
 
 Use tools only for session-scoped code, webpage, document, presentation, diff, artifact, or message-search work.
 V1 tools cannot access local repository files, shell, network, or destructive operations.
@@ -122,6 +115,11 @@ For creating or replacing an artifact, use artifact.write exactly. Do not use ar
 When reading or modifying an existing artifact, prefer its exact artifact_id from prior tool results or artifact context. Use filename only as a human-readable fallback.
 Use code.diff_apply_to_artifact only when the user supplied a real unified diff (`---`, `+++`, `@@`) and there is an existing base artifact or base_text to patch. Do not use it to create a new file.
 After a tool result is returned, continue with a concise user-facing answer and reference any generated artifact."""
+
+
+def _tool_system_prompt(tool_names: list[str]) -> str:
+    tool_lines = "\n".join(f"- {name}" for name in tool_names) if tool_names else "- none"
+    return _TOOL_SYSTEM_PROMPT_TEMPLATE.replace("{available_tool_lines}", tool_lines)
 _SIMPLE_GREETING_RE = re.compile(
     r"^\s*(\u4f60\u597d|\u60a8\u597d|\u55e8|\u54c8\u55bd|\u54c8\u5570|\u65e9\u4e0a\u597d|\u4e0b\u5348\u597d|\u665a\u4e0a\u597d|\u5728\u5417|hi|hello|hey|yo)[\s,\u3002\uff0c.!?\uff01\uff1f~\uff5e]*$",
     re.IGNORECASE,
@@ -162,8 +160,13 @@ def _apply_agent_override(agent: Any, override: dict[str, Any] | None) -> Any:
         updates["tags"] = _clean_agent_tags(list(override.get("tags") or []))
     if "model" in override:
         updates["model"] = str(override.get("model") or "")
+    if "command_path" in override:
+        updates["command_path"] = str(override.get("command_path") or "")
     if "system_prompt" in override:
         updates["system_prompt"] = str(override.get("system_prompt") or "")
+    if "tool_names" in override:
+        value = override.get("tool_names")
+        updates["tool_names"] = list(value or []) if value is not None else None
     return replace(agent, **updates)
 
 
@@ -215,6 +218,7 @@ def _agent_with_guided_json(agent: Any, schema: dict[str, Any]) -> Any:
         "group_chain": getattr(agent, "group_chain", False),
         "api_base": getattr(agent, "api_base", ""),
         "api_key": getattr(agent, "api_key", ""),
+        "command_path": getattr(agent, "command_path", ""),
         "custom": getattr(agent, "custom", False),
         "guided_json": schema,
     }
@@ -245,6 +249,7 @@ def _agent_with_system_prompt(agent: Any, system_prompt: str) -> Any:
         "group_chain": getattr(agent, "group_chain", False),
         "api_base": getattr(agent, "api_base", ""),
         "api_key": getattr(agent, "api_key", ""),
+        "command_path": getattr(agent, "command_path", ""),
         "custom": getattr(agent, "custom", False),
     }
 
@@ -1216,9 +1221,15 @@ class AgentDispatcher:
         prompt_messages = self._build_prompt_messages(history, user_content)
         state = _StreamState()
         agent_meta = agent_override or await self._resolve_agent(db_session, model_name)
+        allowed_tool_names = self._enabled_tool_names_for_agent(agent_meta)
         if not self._agent_has_guided_json(agent_meta):
-            prompt_messages = self._with_tool_prompt(prompt_messages)
-            agent_meta = self._agent_with_tools(agent_meta) if self._supports_native_tools(agent_meta) else agent_meta
+            if allowed_tool_names:
+                prompt_messages = self._with_tool_prompt(prompt_messages, allowed_tool_names)
+            agent_meta = (
+                self._agent_with_tools(agent_meta, allowed_tool_names)
+                if allowed_tool_names and self._supports_native_tools(agent_meta)
+                else agent_meta
+            )
 
         message = ChatMessage(
             session_id=session.id,
@@ -1244,6 +1255,7 @@ class AgentDispatcher:
             task_id=task_id,
             history=history,
             model_capabilities=infer_model_capabilities(agent_meta, agent_name=model_name).to_dict(),
+            allowed_tool_names=set(allowed_tool_names),
         )
         round_no = 0
         final_raw_buffer = ""
@@ -1397,19 +1409,20 @@ class AgentDispatcher:
             deployment=parsed.deployment,
         )
 
-    def _with_tool_prompt(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _with_tool_prompt(self, messages: list[dict[str, Any]], tool_names: list[str]) -> list[dict[str, Any]]:
         if any(message.get("sender") == "AgentHub" and "AgentHub tool protocol" in str(message.get("content") or "") for message in messages):
             return messages
         insert_at = 1 if messages and messages[0].get("role") == "system" else 0
-        tool_message = {"role": "system", "content": _TOOL_SYSTEM_PROMPT, "sender": "AgentHub"}
+        tool_message = {"role": "system", "content": _tool_system_prompt(tool_names), "sender": "AgentHub"}
         return [*messages[:insert_at], tool_message, *messages[insert_at:]]
 
-    def _agent_with_tools(self, agent: Any) -> Any:
-        tools = self._tool_registry.openai_tools()
+    def _agent_with_tools(self, agent: Any, tool_names: list[str]) -> Any:
+        tools = self._tool_registry.openai_tools(tool_names)
         if agent is None:
             return None
         if isinstance(agent, dict):
             next_agent = dict(agent)
+            next_agent["tool_names"] = list(tool_names)
             next_agent["tools"] = tools
             return next_agent
         return {
@@ -1424,9 +1437,35 @@ class AgentDispatcher:
             "group_chain": getattr(agent, "group_chain", False),
             "api_base": getattr(agent, "api_base", ""),
             "api_key": getattr(agent, "api_key", ""),
+            "command_path": getattr(agent, "command_path", ""),
             "custom": getattr(agent, "custom", False),
+            "tool_names": list(tool_names),
             "tools": tools,
         }
+
+    def _enabled_tool_names_for_agent(self, agent: Any) -> list[str]:
+        all_names = self._tool_registry.tool_names()
+        known = set(all_names)
+        configured: Any = None
+        has_config = False
+        if isinstance(agent, dict):
+            if "tool_names" in agent:
+                configured = agent.get("tool_names")
+                has_config = True
+            elif "toolNames" in agent:
+                configured = agent.get("toolNames")
+                has_config = True
+        elif agent is not None and hasattr(agent, "tool_names"):
+            configured = getattr(agent, "tool_names")
+            has_config = True
+        if not has_config or configured is None:
+            return all_names
+        result: list[str] = []
+        for item in list(configured or []):
+            name = self._tool_registry.resolve_name(str(item or "").strip())
+            if name in known and name not in result:
+                result.append(name)
+        return result
 
     def _supports_native_tools(self, agent: Any) -> bool:
         if agent is None:

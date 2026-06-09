@@ -4,7 +4,7 @@ import ChatPanel from './components/ChatPanel'
 import AgentDashboard from './components/AgentDashboard'
 import ArtifactDrawer from './artifacts/ArtifactDrawer'
 import { artifactIsBinaryAttachment, artifactLooksHtml } from './artifacts/artifactUtils'
-import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchRuntimeAgentConfig, fetchSessions, regenerateMessage, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessage, updateMessageArtifact, updateRuntimeAgentConfig, updateSession } from './api'
+import { applyPatch, createAgent, createSession, deleteAgent, deleteSession, fetchAgentDashboard, fetchAgents, fetchMessages, fetchSessions, regenerateMessage, testAgentConnection, testSavedAgentConnection, updateAgent, updateMessage, updateMessageArtifact, updateSession } from './api'
 import useWebSocket from './hooks/useWebSocket'
 
 const AGENT_TAGS = {
@@ -39,7 +39,9 @@ function normalizeAgent(agent) {
     provider: agent.provider,
     model: agent.model || '',
     apiBase: agent.apiBase || '',
+    commandPath: agent.commandPath || '',
     systemPrompt: agent.systemPrompt || '',
+    toolNames: Array.isArray(agent.toolNames) ? agent.toolNames : null,
     custom: Boolean(agent.custom),
     groupChain: agent.groupChain,
   }
@@ -308,7 +310,6 @@ export default function App() {
   const [drawerInitialTab, setDrawerInitialTab] = useState('preview')
   const [settingsPanelRequest, setSettingsPanelRequest] = useState(null)
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
-  const [runtimeAgentConfig, setRuntimeAgentConfig] = useState({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
   const [dashboardByAgent, setDashboardByAgent] = useState({})
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
@@ -331,10 +332,9 @@ export default function App() {
 
     async function loadInitialData() {
       try {
-        const [agentData, sessionData, runtimeConfig] = await Promise.all([
+        const [agentData, sessionData] = await Promise.all([
           fetchAgents(),
           fetchSessions(),
-          fetchRuntimeAgentConfig().catch(() => ({ claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })),
         ])
         if (cancelled) return
 
@@ -348,7 +348,6 @@ export default function App() {
 
         setAgents(normalizedAgents)
         setSessions(initialSessions)
-        setRuntimeAgentConfig(runtimeConfig || { claudeCodeCommand: '', codexCommand: '', geminiCommand: '' })
 
         if (normalizedSessions.length > 0) {
           const first = normalizedSessions[0]
@@ -722,12 +721,6 @@ export default function App() {
       setActiveAgentId(replacement?.id || null)
       setExpandedAgentId(replacement?.id || 'bugwe')
     }
-  }
-
-  const handleUpdateRuntimeAgentConfig = async (updates) => {
-    const next = await updateRuntimeAgentConfig(updates)
-    setRuntimeAgentConfig(next)
-    return next
   }
 
   const handleRenameSession = async (sessionId, currentTitle = '', nextTitle = null) => {
@@ -1121,13 +1114,8 @@ export default function App() {
         onCreateTask={handleCreateTask}
         onStartChat={handleStartChat}
         onCreateGroup={handleCreateGroup}
-          onAddAgent={handleAddAgent}
-          runtimeAgentConfig={runtimeAgentConfig}
-          onUpdateRuntimeAgentConfig={handleUpdateRuntimeAgentConfig}
-          onTestAgentConnection={handleTestAgentConnection}
-          onTestSavedAgentConnection={handleTestSavedAgentConnection}
-          onUpdateAgent={handleUpdateAgent}
-          onDeleteAgent={handleDeleteAgent}
+        onAddAgent={handleAddAgent}
+        onTestAgentConnection={handleTestAgentConnection}
         onRenameSession={handleRenameSession}
         onArchiveSession={handleArchiveSession}
         onRestoreSession={handleRestoreSession}
@@ -1152,6 +1140,7 @@ export default function App() {
           onRestoreSession={handleRestoreSession}
           onTogglePinSession={handleTogglePinSession}
           onDeleteSession={handleDeleteSession}
+          onTestConnection={handleTestSavedAgentConnection}
           connected={connected}
           wsStatus={wsStatus}
         />

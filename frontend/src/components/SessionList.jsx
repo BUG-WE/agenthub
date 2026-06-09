@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchCliInfo } from '../api'
+import AgentToolSelector from './AgentToolSelector'
 import PlatformSettingsPanel, { DEFAULT_PLATFORM_SETTINGS, normalizePlatformSettings } from './PlatformSettingsPanel'
 import {
   Archive,
@@ -227,24 +227,6 @@ const CUSTOM_PROVIDER_OPTIONS = [
   { value: 'gemini_cli', label: 'Gemini CLI' },
 ]
 
-function isCliAgentProvider(provider) {
-  return provider === 'claude_code' || provider === 'codex_cli' || provider === 'gemini_cli'
-}
-
-function buildAgentDetailForm(agent) {
-  return {
-    name: agent?.name || '',
-    avatar: agent?.emoji || agent?.avatar || '🤖',
-    provider: agent?.provider || 'openai_compatible',
-    tags: (agent?.tags || []).join(', '),
-    description: agent?.description || '',
-    model: agent?.model || '',
-    apiBase: agent?.apiBase || '',
-    systemPrompt: agent?.systemPrompt || '',
-    commandPath: agent?.commandPath || '',
-  }
-}
-
 function CreateTaskModal({ agents, onSubmit, onClose }) {
   const [agentId, setAgentId] = useState(agents[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -363,6 +345,8 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
     apiKey: '',
     description: '',
     systemPrompt: '',
+    commandPath: '',
+    toolNames: null,
   })
   const [error, setError] = useState('')
   const [testResult, setTestResult] = useState(null)
@@ -370,7 +354,13 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
   const [saving, setSaving] = useState(false)
 
   const setField = (key, value) => {
-    setForm(prev => ({ ...prev, [key]: value }))
+    setForm(prev => {
+      const next = { ...prev, [key]: value }
+      if (key === 'provider' && !['claude_code', 'codex_cli', 'gemini_cli'].includes(value)) {
+        next.commandPath = ''
+      }
+      return next
+    })
     setTestResult(null)
   }
   const isCliProvider = form.provider === 'claude_code' || form.provider === 'codex_cli' || form.provider === 'gemini_cli'
@@ -389,7 +379,9 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
     apiKey: form.apiKey.trim(),
     description: form.description.trim(),
     systemPrompt: form.systemPrompt.trim(),
+    commandPath: form.commandPath.trim(),
     provider: form.provider,
+    toolNames: form.toolNames,
   })
 
   const handleTestConnection = async () => {
@@ -466,6 +458,18 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
           </div>
         </div>
       )}
+      {isCliProvider && (
+        <TextField
+          label="CLI 命令路径（可选）"
+          value={form.commandPath}
+          onChange={value => setField('commandPath', value)}
+          placeholder={form.provider === 'claude_code'
+            ? '例如 claude 或 C:\\Users\\you\\AppData\\Roaming\\npm\\claude.CMD'
+            : form.provider === 'gemini_cli'
+              ? '例如 gemini 或 %APPDATA%\\npm\\gemini.CMD'
+              : '例如 codex 或 C:\\Users\\you\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe'}
+        />
+      )}
       <TextField label={isCliProvider ? '底层模型名称（可选）' : '底层模型名称'} value={form.model} onChange={value => setField('model', value)} placeholder="例如：gpt-4o、qwen-plus、claude-sonnet-4-5" />
       {!isCliProvider && (
         <>
@@ -500,398 +504,12 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
           className="w-full resize-none px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
         />
       </label>
+      <AgentToolSelector value={form.toolNames} onChange={value => setField('toolNames', value)} />
       {error && <div className="text-[12px] text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>}
       <div className="text-[11px] text-slate-400 bg-slate-50 border border-[#dee0e3] rounded-lg px-3 py-2">
         名称用于联系人和会话展示；底层模型名称会保留并用于真实 API 调用。
       </div>
     </ModalShell>
-  )
-}
-
-function AgentDetailDrawer({
-  agent,
-  open,
-  runtimeAgentConfig,
-  onUpdateRuntimeAgentConfig,
-  onTestConnection,
-  onUpdateAgent,
-  onClose,
-}) {
-  const [shownAgent, setShownAgent] = useState(agent)
-  const [online, setOnline] = useState(false)
-  const [testing, setTesting] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const [testResult, setTestResult] = useState(null)
-  const [cliInfo, setCliInfo] = useState(null)
-  const [form, setForm] = useState(() => buildAgentDetailForm(agent))
-  const currentAgent = agent || shownAgent
-  const activeProvider = form.provider || currentAgent?.provider || 'openai_compatible'
-  const showCliSettings = isCliAgentProvider(activeProvider)
-
-  useEffect(() => {
-    if (agent) setShownAgent(agent)
-  }, [agent])
-
-  useEffect(() => {
-    if (!agent) return
-    setForm(buildAgentDetailForm(agent))
-    setOnline(false)
-    setTesting(false)
-    setEditing(false)
-    setSaving(false)
-    setError('')
-    setTestResult(null)
-    setCliInfo(null)
-  }, [agent?.id, agent?.name])
-
-  useEffect(() => {
-    if (!open || !currentAgent || !isCliAgentProvider(currentAgent.provider)) {
-      setCliInfo(null)
-      return undefined
-    }
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      fetchCliInfo(currentAgent.provider)
-        .then(info => {
-          if (!cancelled) setCliInfo(info)
-        })
-        .catch(() => {
-          if (!cancelled) setCliInfo(null)
-        })
-    }, 180)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [open, currentAgent?.id, currentAgent?.provider])
-
-  const setField = (key, value) => {
-    setForm(prev => ({ ...prev, [key]: value }))
-    setError('')
-  }
-
-  const parsedTags = () => form.tags.split(',').map(tag => tag.trim()).filter(Boolean).slice(0, 8)
-
-  const handleTest = async () => {
-    if (!currentAgent || !onTestConnection) return
-    setTesting(true)
-    setError('')
-    setTestResult(null)
-    try {
-      const result = await onTestConnection(currentAgent.name)
-      setTestResult(result)
-      setOnline(Boolean(result.ok))
-    } catch (err) {
-      const result = { ok: false, message: err.message || '测试连接失败' }
-      setTestResult(result)
-      setOnline(false)
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  const handleSave = async () => {
-    if (!currentAgent?.custom || saving) return
-    setSaving(true)
-    setError('')
-    try {
-      await onUpdateAgent(currentAgent.name, {
-        name: form.name.trim(),
-        avatar: form.avatar.trim() || '🤖',
-        provider: form.provider,
-        tags: parsedTags(),
-        description: form.description.trim(),
-        model: form.model.trim(),
-        apiBase: form.apiBase.trim(),
-        systemPrompt: form.systemPrompt.trim(),
-        commandPath: form.commandPath.trim(),
-      })
-      setEditing(false)
-      onClose()
-    } catch (err) {
-      setError(err.message || '保存联系人失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  if (!currentAgent) {
-    return <aside aria-hidden="true" className="agent-detail-drawer" />
-  }
-
-  return (
-    <aside
-      aria-hidden={!open}
-      className={`agent-detail-drawer ${open ? 'agent-detail-drawer--open' : ''}`}
-    >
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="flex shrink-0 items-center justify-between border-b border-[#dee0e3] px-5 py-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <Bot size={18} className="shrink-0 text-[#3370ff]" />
-            <h3 className="truncate text-[15px] font-semibold text-slate-800">联系人详情</h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
-            title="关闭"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 space-y-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              {editing ? (
-                <input
-                  value={form.avatar}
-                  onChange={e => setField('avatar', e.target.value)}
-                  maxLength={4}
-                  className="w-12 h-12 rounded-xl bg-slate-50 border border-[#dee0e3] text-center text-2xl outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100"
-                />
-              ) : (
-                <div className="w-12 h-12 rounded-xl bg-white border border-[#dee0e3] flex items-center justify-center text-2xl shadow-sm">{currentAgent.emoji}</div>
-              )}
-              <div className="min-w-0">
-                {editing ? (
-                  <input
-                    value={form.name}
-                    onChange={e => setField('name', e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-[#dee0e3] text-sm font-medium text-slate-800 outline-none focus:border-[#3370ff]"
-                  />
-                ) : (
-                  <h3 className="text-[16px] font-semibold text-slate-800 truncate">{currentAgent.name}</h3>
-                )}
-                <div className="mt-1 flex items-center gap-2 text-[12px]">
-                  <span className={`inline-block w-2 h-2 rounded-full ${online ? 'bg-emerald-500' : 'bg-slate-300'}`} />
-                  <span className={online ? 'text-emerald-600' : 'text-slate-400'}>{online ? '在线' : '离线'}</span>
-                  <span className="text-slate-300">·</span>
-                  <span className="text-slate-400">{currentAgent.custom ? '自定义 Agent' : '内置 Agent'}</span>
-                </div>
-              </div>
-            </div>
-            {currentAgent.custom && (
-              <button onClick={() => setEditing(prev => !prev)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] text-slate-500 hover:text-[#3370ff] hover:bg-blue-50 transition-colors">
-                <Edit3 size={13} />
-                {editing ? '取消编辑' : '修改'}
-              </button>
-            )}
-          </div>
-
-          <div>
-            <div className="text-xs font-medium text-slate-500 mb-2">标签</div>
-            {editing ? (
-              <input
-                value={form.tags}
-                onChange={e => setField('tags', e.target.value)}
-                placeholder="用逗号分隔，例如：客服, 工具调用"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 outline-none focus:border-[#3370ff]"
-              />
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {(currentAgent.tags || []).length ? currentAgent.tags.map(tag => (
-                  <span key={tag} className="text-[11px] px-2 py-1 rounded-md bg-slate-100 text-slate-500 font-medium">{tag}</span>
-                )) : <span className="text-[12px] text-slate-400">暂无标签</span>}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
-              <div className="text-[11px] text-slate-400 mb-1">平台类型</div>
-              {editing ? (
-                <select value={form.provider} onChange={e => setField('provider', e.target.value)} className="w-full bg-white border border-[#dee0e3] rounded-lg px-2 py-1.5 text-[12px] outline-none focus:border-[#3370ff]">
-                  {CUSTOM_PROVIDER_OPTIONS.map(option => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              ) : (
-                <div className="text-[12px] text-slate-700 truncate">{currentAgent.provider}</div>
-              )}
-            </div>
-            <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
-              <div className="text-[11px] text-slate-400 mb-1">底层模型</div>
-              {editing ? (
-                <input value={form.model} onChange={e => setField('model', e.target.value)} className="w-full bg-white border border-[#dee0e3] rounded-lg px-2 py-1.5 text-[12px] outline-none focus:border-[#3370ff]" />
-              ) : (
-                <div className="text-[12px] text-slate-700 truncate">{currentAgent.model || '未配置'}</div>
-              )}
-            </div>
-            <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
-              <div className="text-[11px] text-slate-400 mb-1">API Base</div>
-              {editing ? (
-                <input value={form.apiBase} onChange={e => setField('apiBase', e.target.value)} className="w-full bg-white border border-[#dee0e3] rounded-lg px-2 py-1.5 text-[12px] outline-none focus:border-[#3370ff]" />
-              ) : (
-                <div className="text-[12px] text-slate-700 truncate">{currentAgent.apiBase || (currentAgent.custom ? '未配置' : '系统配置')}</div>
-              )}
-            </div>
-          </div>
-
-          {showCliSettings && (
-            <>
-              {cliInfo && (
-                <div className={`rounded-xl border px-3 py-2.5 text-[12px] space-y-1.5 ${
-                  cliInfo.available
-                    ? 'bg-emerald-50 border-emerald-100 text-emerald-700'
-                    : 'bg-amber-50 border-amber-100 text-amber-700'
-                }`}>
-                  <div className="font-medium">
-                    {cliInfo.available ? '✅ CLI 已检测到' : '⚠️ CLI 未检测到'}
-                  </div>
-                  <div>
-                    解析命令：<code className="font-mono bg-white/50 px-1 rounded">{cliInfo.resolvedCommand || '无'}</code>
-                  </div>
-                  <div>
-                    来源：{cliInfo.source === 'agent' ? 'Agent 配置' : cliInfo.source === 'runtime' ? '运行时配置' : cliInfo.source === 'env' ? '环境变量' : cliInfo.source === 'auto' ? '自动探测' : '未配置'}
-                  </div>
-                  {!cliInfo.available && (
-                    <div className="text-[11px]">
-                      {cliInfo.helpText}
-                      <br />
-                      请在下方的命令路径中填写完整的 CLI 可执行文件路径，或在 {cliInfo.envName} 环境变量中配置。
-                    </div>
-                  )}
-                </div>
-              )}
-              {editing ? (
-                <TextField
-                  label="命令路径（手动指定）"
-                  value={form.commandPath}
-                  onChange={value => setField('commandPath', value)}
-                  placeholder={activeProvider === 'claude_code'
-                    ? '例: claude 或 C:\\Users\\you\\AppData\\Roaming\\npm\\claude.CMD'
-                    : activeProvider === 'gemini_cli'
-                      ? '例: gemini 或 %APPDATA%\\npm\\gemini.CMD'
-                      : '例: codex 或 C:\\Users\\you\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe'}
-                />
-              ) : (
-                typeof onUpdateRuntimeAgentConfig === 'function' && (
-                  <CliSetupHint
-                    provider={activeProvider}
-                    runtimeConfig={runtimeAgentConfig}
-                    onUpdateRuntimeAgentConfig={onUpdateRuntimeAgentConfig}
-                  />
-                )
-              )}
-            </>
-          )}
-
-          {editing ? (
-            <>
-              <TextField label="描述" value={form.description} onChange={value => setField('description', value)} placeholder="显示在联系人列表里的说明" />
-              <label className="block">
-                <span className="block text-xs font-medium text-slate-500 mb-2">系统提示词</span>
-                <textarea
-                  value={form.systemPrompt}
-                  onChange={e => setField('systemPrompt', e.target.value)}
-                  rows={4}
-                  className="w-full resize-none px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
-                />
-              </label>
-            </>
-          ) : (
-            <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">
-              <div className="text-[11px] text-slate-400 mb-1">描述</div>
-              <div className="text-[12px] text-slate-700 whitespace-pre-wrap">{currentAgent.description || '暂无描述'}</div>
-            </div>
-          )}
-
-          {testResult && (
-            <div className={`text-[12px] border rounded-lg px-3 py-2 ${
-              testResult.ok
-                ? 'text-emerald-700 bg-emerald-50 border-emerald-100'
-                : 'text-red-600 bg-red-50 border-red-100'
-            }`}>
-              {testResult.ok ? '连接状态：正常' : '连接状态：失败'}
-              <div className="mt-1 break-words">{testResult.message}</div>
-            </div>
-          )}
-          {error && <div className="text-[12px] text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>}
-        </div>
-
-        <div className="flex shrink-0 justify-end gap-2 border-t border-[#dee0e3] bg-slate-50 px-5 py-3">
-          <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors">关闭</button>
-          {editing ? (
-            <button onClick={handleSave} disabled={saving || !form.name.trim()} className="px-5 py-2 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-sm font-medium disabled:opacity-50 transition-all shadow-sm">
-              {saving ? '保存中...' : '保存修改'}
-            </button>
-          ) : (
-            <button onClick={handleTest} disabled={testing} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm text-[#3370ff] bg-blue-50 hover:bg-blue-100 disabled:opacity-50 transition-colors">
-              {testing ? <Loader2 size={14} className="animate-spin" /> : <Signal size={14} />}
-              {testing ? '测试中...' : '测试连接'}
-            </button>
-          )}
-        </div>
-      </div>
-    </aside>
-  )
-}
-
-function CliSetupHint({ provider, runtimeConfig, onUpdateRuntimeAgentConfig }) {
-  const isClaude = provider === 'claude_code'
-  const isGemini = provider === 'gemini_cli'
-  const commandKey = isGemini ? 'geminiCommand' : isClaude ? 'claudeCodeCommand' : 'codexCommand'
-  const label = isGemini ? 'Gemini CLI' : isClaude ? 'Claude Code CLI' : 'Codex CLI'
-  const envName = isGemini ? 'GEMINI_COMMAND' : isClaude ? 'CLAUDE_CODE_COMMAND' : 'CODEX_COMMAND'
-  const current = runtimeConfig?.[commandKey] || ''
-  const fallback = isGemini ? 'gemini' : isClaude ? 'claude' : 'codex'
-  const samplePath = isGemini
-    ? 'gemini 或 %APPDATA%\\npm\\gemini.CMD'
-    : isClaude
-      ? 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.CMD'
-      : 'C:\\Users\\you\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe'
-
-  const [commandPath, setCommandPath] = useState(current)
-  const [status, setStatus] = useState('')
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    setCommandPath(current)
-  }, [current])
-
-  const handleSave = async () => {
-    setSaving(true)
-    setStatus('')
-    try {
-      const next = await onUpdateRuntimeAgentConfig({
-        [commandKey]: commandPath.trim(),
-      })
-      setStatus(next?.[commandKey] ? '已保存，后端会优先使用这个命令路径。' : '已清空，后端将回退到自动探测。')
-    } catch (err) {
-      setStatus(err.message || '保存失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-3 space-y-2">
-      <div className="text-[12px] font-medium text-slate-700">{label}</div>
-      <div className="text-[11px] text-slate-500">
-        如果系统自动探测失败，就把完整命令路径填在这里。支持直接填 `{fallback}` 或完整 exe / cmd 路径。
-      </div>
-      <TextField
-        label="命令路径"
-        value={commandPath}
-        onChange={setCommandPath}
-        placeholder={`例如: ${samplePath}`}
-      />
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[11px] text-slate-400 break-all">
-          当前值：{current || '未配置'} {current ? ` · 来源：${envName}` : ''}
-        </div>
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="px-3 py-1.5 rounded-lg bg-[#3370ff] hover:bg-[#2860e1] text-white text-[12px] font-medium disabled:opacity-50"
-        >
-          {saving ? '保存中...' : '保存'}
-        </button>
-      </div>
-      {status && <div className="text-[11px] text-slate-500">{status}</div>}
-    </div>
   )
 }
 
@@ -936,10 +554,6 @@ export default function SessionList({
   onCreateGroup,
   onAddAgent,
   onTestAgentConnection,
-  onTestSavedAgentConnection,
-  onUpdateAgent,
-  runtimeAgentConfig,
-  onUpdateRuntimeAgentConfig,
   onRenameSession,
   onArchiveSession,
   onRestoreSession,
@@ -955,7 +569,6 @@ export default function SessionList({
   const [showCreateMenu, setShowCreateMenu] = useState(false)
   const [showSettingsPanel, setShowSettingsPanel] = useState(false)
   const [settingsSectionRequest, setSettingsSectionRequest] = useState(null)
-  const [detailAgentId, setDetailAgentId] = useState(null)
   const [targetAgentId, setTargetAgentId] = useState(null)
   const [platformSettings, setPlatformSettings] = useState(() => readStoredPlatformSettings())
   const sidebarCompact = platformSettings.sidebarDensity === 'compact'
@@ -963,7 +576,6 @@ export default function SessionList({
   useEffect(() => {
     if (!settingsPanelRequest) return
     setShowCreateMenu(false)
-    setDetailAgentId(null)
     setSettingsSectionRequest(settingsPanelRequest)
     setShowSettingsPanel(true)
   }, [settingsPanelRequest?.id])
@@ -1006,8 +618,6 @@ export default function SessionList({
     .filter(session => session.parent_agent_id === 'orchestrator_group')
     .filter(session => platformSettings.showArchivedTasks || session.status !== 'archived')
     .filter(session => sessionMatchesSearch(session, { name: '群聊', tags: ['群聊'] }))
-  const detailAgent = agents.find(agent => agent.id === detailAgentId)
-
   const openModal = (modal) => {
     setShowCreateMenu(false)
     modal()
@@ -1035,7 +645,6 @@ export default function SessionList({
 
   const openSettingsPanel = () => {
     setShowCreateMenu(false)
-    setDetailAgentId(null)
     setSettingsSectionRequest(null)
     setShowSettingsPanel(true)
   }
@@ -1133,8 +742,6 @@ export default function SessionList({
                     }`}
                   >
                     <span
-                      role="button"
-                      tabIndex={0}
                       title={isExpanded ? '收起任务' : '展开任务'}
                       onClick={(event) => {
                         event.stopPropagation()
@@ -1152,23 +759,7 @@ export default function SessionList({
                       <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
                     </span>
                     <span
-                      role="button"
-                      tabIndex={0}
-                      title="查看联系人详情"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        setShowSettingsPanel(false)
-                        setDetailAgentId(agent.id)
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          setShowSettingsPanel(false)
-                          setDetailAgentId(agent.id)
-                        }
-                      }}
-                      className="relative text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center hover:border-[#3370ff] hover:shadow-sm transition-all"
+                      className="relative text-lg shrink-0 w-7 h-7 rounded-lg bg-white border border-[#dee0e3] flex items-center justify-center"
                     >
                       {agent.emoji}
                       {unreadLabel && (
@@ -1315,15 +906,6 @@ export default function SessionList({
         />
       )}
 
-      <AgentDetailDrawer
-        agent={detailAgent}
-        open={Boolean(detailAgent)}
-        runtimeAgentConfig={runtimeAgentConfig}
-        onUpdateRuntimeAgentConfig={onUpdateRuntimeAgentConfig}
-        onTestConnection={onTestSavedAgentConnection}
-        onUpdateAgent={onUpdateAgent}
-        onClose={() => setDetailAgentId(null)}
-      />
     </div>
   )
 }

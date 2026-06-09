@@ -18,6 +18,7 @@ from backend.adapters.openai_adapter import (
     AnthropicMessagesAdapter,
     OpenAICompatibleAdapter,
     _CONTINUE_USER_PROMPT,
+    _agent_cli_command,
 )
 
 
@@ -28,6 +29,14 @@ class _StubAgent:
     api_key: str = "key"
     model: str = "stub-model"
     system_prompt: str = ""
+
+
+def test_agent_cli_command_reads_command_path_attribute():
+    @dataclass
+    class CliAgent:
+        command_path: str = "C:/Tools/codex.exe"
+
+    assert _agent_cli_command(CliAgent()) == "C:/Tools/codex.exe"
 
 
 class _Delta:

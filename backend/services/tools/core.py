@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -118,6 +118,7 @@ class ToolContext:
     task_id: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
     model_capabilities: dict[str, Any] = field(default_factory=dict)
+    allowed_tool_names: set[str] | None = None
 
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], ToolResult | Awaitable[ToolResult]]
@@ -148,11 +149,17 @@ class ToolRegistry:
             return candidate
         return self._ALIASES.get(candidate, candidate)
 
-    def tools(self) -> list[ToolDefinition]:
-        return list(self._definitions.values())
+    def tools(self, names: Iterable[str] | None = None) -> list[ToolDefinition]:
+        if names is None:
+            return list(self._definitions.values())
+        allowed = {self.resolve_name(name) for name in names}
+        return [definition for definition in self._definitions.values() if definition.name in allowed]
 
-    def openai_tools(self) -> list[dict[str, Any]]:
-        return [definition.to_openai_tool() for definition in self.tools()]
+    def tool_names(self) -> list[str]:
+        return list(self._definitions)
+
+    def openai_tools(self, names: Iterable[str] | None = None) -> list[dict[str, Any]]:
+        return [definition.to_openai_tool() for definition in self.tools(names)]
 
     async def call(self, context: ToolContext, invocation: ToolInvocation) -> ToolResult:
         tool_name = self.resolve_name(invocation.name)
@@ -195,6 +202,10 @@ class ToolExecutor:
         definition = self.registry.get(invocation.name)
         if definition is None:
             raise ToolError(f"unknown tool: {invocation.name}")
+        if context.allowed_tool_names is not None:
+            allowed = {self.registry.resolve_name(name) for name in context.allowed_tool_names}
+            if definition.name not in allowed:
+                raise ToolError(f"tool not enabled for agent {context.agent}: {definition.name}")
         if definition.permission in self.disabled_permissions:
             raise ToolError(f"tool permission disabled for V1: {definition.permission.value}")
         self._calls_seen += 1

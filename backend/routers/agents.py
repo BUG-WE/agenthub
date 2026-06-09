@@ -15,6 +15,7 @@ from ..adapters.openai_adapter import test_agent_connection_config
 from ..agents.registry import AgentMeta, agent_meta_from_custom, list_agents
 from ..database import get_db_session
 from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
+from ..services.tools import build_default_registry
 from ..services.settings import get_runtime_cli_commands, save_runtime_cli_commands
 from ..schemas import AgentConnectionTestRequest, AgentCreateRequest, AgentUpdateRequest, serialize_agent
 
@@ -30,6 +31,31 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
         if value and value not in cleaned:
             cleaned.append(value[:32])
     return cleaned[:8]
+
+
+def _clean_tool_names(tool_names: list[str] | None) -> list[str] | None:
+    if tool_names is None:
+        return None
+    registry = build_default_registry()
+    known = set(registry.tool_names())
+    cleaned: list[str] = []
+    unknown: list[str] = []
+    for item in tool_names:
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        name = registry.resolve_name(raw)
+        if name not in known:
+            unknown.append(raw)
+            continue
+        if name not in cleaned:
+            cleaned.append(name)
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown tools: {', '.join(unknown)}",
+        )
+    return cleaned
 
 
 async def _load_agent_overrides(db_session: AsyncSession) -> dict[str, dict[str, Any]]:
@@ -60,8 +86,13 @@ def _apply_agent_override(agent: AgentMeta, override: dict[str, Any] | None) -> 
         updates["tags"] = _clean_tags(list(override.get("tags") or []))
     if "model" in override:
         updates["model"] = str(override.get("model") or "")
+    if "command_path" in override:
+        updates["command_path"] = str(override.get("command_path") or "")
     if "system_prompt" in override:
         updates["system_prompt"] = str(override.get("system_prompt") or "")
+    if "tool_names" in override:
+        value = override.get("tool_names")
+        updates["tool_names"] = list(value or []) if value is not None else None
     return replace(agent, **updates)
 
 
@@ -290,7 +321,9 @@ async def create_agent(
         api_base=data.api_base.strip().rstrip("/"),
         api_key=data.api_key.strip(),
         model=data.model.strip(),
+        command_path=data.command_path.strip(),
         system_prompt=data.system_prompt.strip(),
+        tool_names=_clean_tool_names(data.tool_names),
         enabled=True,
         group_chain=False,
     )
@@ -322,8 +355,12 @@ async def update_agent(
             override["tags"] = _clean_tags(data.tags)
         if data.model is not None:
             override["model"] = data.model.strip()
+        if data.command_path is not None:
+            override["command_path"] = data.command_path.strip()
         if data.system_prompt is not None:
             override["system_prompt"] = data.system_prompt.strip()
+        if "tool_names" in data.model_fields_set:
+            override["tool_names"] = _clean_tool_names(data.tool_names)
         override["hidden"] = False
         overrides[agent_name] = override
         await _save_agent_overrides(db_session, overrides)
@@ -353,8 +390,12 @@ async def update_agent(
         agent.api_key = data.api_key.strip()
     if data.model is not None:
         agent.model = data.model.strip()
+    if data.command_path is not None:
+        agent.command_path = data.command_path.strip()
     if data.system_prompt is not None:
         agent.system_prompt = data.system_prompt.strip()
+    if "tool_names" in data.model_fields_set:
+        agent.tool_names = _clean_tool_names(data.tool_names)
 
     if previous_name != agent.name:
         session_result = await db_session.execute(select(ChatSession))

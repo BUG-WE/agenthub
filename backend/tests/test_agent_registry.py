@@ -1,7 +1,8 @@
 import unittest
 
 from backend.agents import registry
-from backend.agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, get_agent
+from backend.agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent
+from backend.schemas import serialize_agent
 from backend.services.pm.prompts.router import build_router_system_prompt
 from backend.services.pm.prompts.task_graph import build_task_graph_system_prompt
 
@@ -28,6 +29,26 @@ class AgentRegistryTests(unittest.TestCase):
             "Current group member profiles",
             build_router_system_prompt([{"name": "Qwen", "tags": ["翻译"], "description": ""}]),
         )
+
+    def test_custom_agent_serializes_command_path(self):
+        class Agent:
+            name = "Local Codex"
+            avatar = "C"
+            description = ""
+            tags = []
+            provider = "codex_cli"
+            model = ""
+            system_prompt = ""
+            enabled = True
+            group_chain = False
+            api_base = ""
+            api_key = ""
+            command_path = "C:/Tools/codex.exe"
+            tool_names = None
+
+        payload = serialize_agent(agent_meta_from_custom(Agent()))
+
+        self.assertEqual("C:/Tools/codex.exe", payload["commandPath"])
 
 
 if __name__ == "__main__":

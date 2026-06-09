@@ -20,7 +20,9 @@ class AgentMeta:
     group_chain: bool = False
     api_base: str = ""
     api_key: str = ""
+    command_path: str = ""
     custom: bool = False
+    tool_names: list[str] | None = None
 
 
 LEGACY_ORCHESTRATOR_SYSTEM_PROMPT = (
@@ -143,6 +145,7 @@ def get_agent(name: str) -> AgentMeta | None:
 def agent_meta_from_custom(agent: object) -> AgentMeta:
     """Convert a persisted CustomAgent row into registry-style metadata."""
 
+    tool_names = getattr(agent, "tool_names", None)
     return AgentMeta(
         name=getattr(agent, "name"),
         avatar=getattr(agent, "avatar"),
@@ -155,7 +158,9 @@ def agent_meta_from_custom(agent: object) -> AgentMeta:
         group_chain=bool(getattr(agent, "group_chain", False)),
         api_base=getattr(agent, "api_base", ""),
         api_key=getattr(agent, "api_key", ""),
+        command_path=getattr(agent, "command_path", ""),
         custom=True,
+        tool_names=list(tool_names) if isinstance(tool_names, list) else None,
     )
 
 

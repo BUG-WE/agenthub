@@ -206,3 +206,103 @@ def test_dispatcher_marks_unknown_tool_as_failed(monkeypatch):
         assert final_message["meta"]["tool_calls"][0]["status"] == "failed"
 
     _run(run())
+
+
+def test_dispatcher_passes_only_agent_enabled_native_tools(monkeypatch):
+    async def run():
+        seen_messages = None
+        seen_agent = None
+
+        async def fake_stream(messages, agent):
+            nonlocal seen_messages, seen_agent
+            seen_messages = messages
+            seen_agent = agent
+            yield "No tool needed."
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        monkeypatch.setattr(dispatcher_module, "_OPENAI_COMPAT_NATIVE_TOOLS", True)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="Limited",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={
+                "name": "Limited",
+                "avatar": "L",
+                "provider": "openai_compatible",
+                "tool_names": ["artifact.write"],
+            },
+        )
+
+        assert state.failed is False
+        assert seen_agent["tool_names"] == ["artifact.write"]
+        assert [item["function"]["name"] for item in seen_agent["tools"]] == ["artifact__write"]
+        prompt = next(
+            message["content"]
+            for message in seen_messages
+            if message.get("sender") == "AgentHub" and "AgentHub tool protocol" in message["content"]
+        )
+        assert "- artifact.write" in prompt
+        assert "- artifact.read" not in prompt
+
+    _run(run())
+
+
+def test_dispatcher_rejects_tool_call_disabled_for_agent(monkeypatch):
+    async def run():
+        calls = 0
+
+        async def fake_stream(_messages, _agent):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                yield '```agenthub-tool-call\n{"tool":"artifact.write","arguments":{"type":"code","filename":"x.py","content":"x = 1\\n"}}\n```'
+            else:
+                yield "I cannot use that tool."
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="Limited",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "Limited", "avatar": "L", "tool_names": ["artifact.read"]},
+        )
+
+        assert state.failed is True
+        assert state.error == "tool not enabled for agent Limited: artifact.write"
+        event_types = [payload.get("type") for payload in manager.payloads]
+        assert "tool_call_failed" in event_types
+
+    _run(run())
+
+
+def test_dispatcher_applies_builtin_agent_tool_override():
+    async def run():
+        class _SettingDb:
+            async def get(self, model, key):
+                if key == dispatcher_module.AGENT_OVERRIDES_KEY:
+                    return type(
+                        "Setting",
+                        (),
+                        {"value": {"BugWe": {"tool_names": ["session.search"]}}},
+                    )()
+                return None
+
+        dispatcher = AgentDispatcher(_Manager())
+        agent = await dispatcher._resolve_agent(_SettingDb(), "BugWe")
+
+        assert agent.tool_names == ["session.search"]
+        assert dispatcher._enabled_tool_names_for_agent(agent) == ["session.search"]
+
+    _run(run())

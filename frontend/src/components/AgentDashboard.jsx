@@ -15,11 +15,12 @@ import {
   PlayCircle,
   RefreshCcw,
   RotateCcw,
+  Signal,
   Timer,
   Trash2,
   Zap,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import AgentEditorModal from './AgentEditorModal'
 
 function formatNumber(value) {
@@ -225,9 +226,18 @@ export default function AgentDashboard({
   onRestoreSession,
   onTogglePinSession,
   onDeleteSession,
+  onTestConnection,
   connected,
 }) {
   const [showEditor, setShowEditor] = useState(false)
+  const [testingConnection, setTestingConnection] = useState(false)
+  const [connectionResult, setConnectionResult] = useState(null)
+
+  useEffect(() => {
+    setTestingConnection(false)
+    setConnectionResult(null)
+  }, [agent?.id])
+
   if (!agent) return null
 
   const localTasks = sessions.filter(session => session.parent_agent_id === agent.id)
@@ -252,6 +262,27 @@ export default function AgentDashboard({
     ? localTasks.filter(task => task.status === 'archived').length
     : stats?.completed_task_count || 0
   const runningTaskCount = runningLocalTasks.length || stats?.running_task_count || 0
+  const configuredTools = Array.isArray(agent.toolNames) ? agent.toolNames : null
+  const isCliProvider = ['claude_code', 'codex_cli', 'gemini_cli'].includes(agent.provider)
+  const toolSummary = configuredTools === null
+    ? '默认全工具'
+    : configuredTools.length
+      ? `${formatNumber(configuredTools.length)} 个`
+      : '已禁用'
+
+  const handleTestConnection = async () => {
+    if (!onTestConnection || testingConnection) return
+    setTestingConnection(true)
+    setConnectionResult(null)
+    try {
+      const result = await onTestConnection(agent.name)
+      setConnectionResult(result)
+    } catch (err) {
+      setConnectionResult({ ok: false, message: err.message || '测试连接失败' })
+    } finally {
+      setTestingConnection(false)
+    }
+  }
 
   return (
     <div className="flex-1 min-w-0 overflow-y-auto bg-[#fafbfc]">
@@ -282,6 +313,14 @@ export default function AgentDashboard({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
+              onClick={handleTestConnection}
+              disabled={testingConnection || !onTestConnection}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#dee0e3] bg-white px-3 text-[13px] font-medium text-slate-600 transition-colors hover:border-[#3370ff] hover:text-[#3370ff] disabled:opacity-50"
+            >
+              {testingConnection ? <Loader2 size={14} className="animate-spin" /> : <Signal size={14} />}
+              {testingConnection ? '测试中...' : '测试连接'}
+            </button>
+            <button
               onClick={() => setShowEditor(true)}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#dee0e3] bg-white px-3 text-[13px] font-medium text-slate-600 transition-colors hover:border-[#3370ff] hover:text-[#3370ff]"
             >
@@ -311,6 +350,16 @@ export default function AgentDashboard({
         {error && (
           <div className="mb-4 border border-red-100 bg-red-50 px-4 py-3 text-[13px] text-red-600">
             {error}
+          </div>
+        )}
+        {connectionResult && (
+          <div className={`mb-4 border px-4 py-3 text-[13px] ${
+            connectionResult.ok
+              ? 'border-emerald-100 bg-emerald-50 text-emerald-700'
+              : 'border-red-100 bg-red-50 text-red-600'
+          }`}>
+            {connectionResult.ok ? '连接状态：正常' : '连接状态：失败'}
+            <span className="ml-2 break-words text-slate-500">{connectionResult.message}</span>
           </div>
         )}
 
@@ -484,6 +533,29 @@ export default function AgentDashboard({
                   <span>标签数</span>
                   <span className="truncate text-slate-700">{formatNumber(groupCount)} 个</span>
                 </div>
+              </div>
+              <div className="mt-3 border-t border-[#dee0e3] pt-3 text-[12px] text-slate-500">
+                <div className="flex justify-between gap-3">
+                  <span>{isCliProvider ? 'CLI 命令' : 'API Base'}</span>
+                  <span className="truncate text-slate-700">{isCliProvider ? (agent.commandPath || '自动探测') : (agent.apiBase || '系统配置')}</span>
+                </div>
+                <div className="mt-2 flex justify-between gap-3">
+                  <span>工具集</span>
+                  <span className="truncate text-slate-700">{toolSummary}</span>
+                </div>
+                {configuredTools && configuredTools.length > 0 && (
+                  <div className="mt-2 flex items-start justify-between gap-3">
+                    <span>可用工具</span>
+                    <div className="flex max-w-[260px] flex-wrap justify-end gap-1">
+                      {configuredTools.slice(0, 8).map(name => (
+                        <span key={name} className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                          {name}
+                        </span>
+                      ))}
+                      {configuredTools.length > 8 && <span className="text-slate-400">+{configuredTools.length - 8}</span>}
+                    </div>
+                  </div>
+                )}
               </div>
               {agent.description && (
                 <div className="mt-3 border-t border-[#dee0e3] pt-3 text-[12px] leading-5 text-slate-500">

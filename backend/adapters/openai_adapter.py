@@ -173,7 +173,12 @@ def _agent_max_output_tokens(agent: Any) -> int | None:
 
 
 def _agent_cli_command(agent: Any) -> str:
-    return str(_attr(agent, "command", "") or _attr(agent, "commandPath", "") or _attr(agent, "cli_command", "")).strip()
+    return str(
+        _attr(agent, "command", "")
+        or _attr(agent, "command_path", "")
+        or _attr(agent, "commandPath", "")
+        or _attr(agent, "cli_command", "")
+    ).strip()
 
 
 def _cli_default_command(provider: str) -> str:

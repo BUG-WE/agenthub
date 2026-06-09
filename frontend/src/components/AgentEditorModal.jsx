@@ -1,5 +1,6 @@
-import { Edit3, MessageCircle, Tag, Trash2, Users, X } from 'lucide-react'
+import { Edit3, MessageCircle, Server, Tag, TerminalSquare, Trash2, Users, X } from 'lucide-react'
 import { useState } from 'react'
+import AgentToolSelector from './AgentToolSelector'
 
 const PRESET_TAGS = [
   '翻译',
@@ -12,6 +13,16 @@ const PRESET_TAGS = [
   '推理分析',
   '文案写作',
 ]
+
+const PROVIDER_OPTIONS = [
+  { value: 'openai_compatible', label: 'OpenAI-compatible' },
+  { value: 'anthropic', label: 'Anthropic Claude' },
+  { value: 'claude_code', label: 'Claude Code CLI' },
+  { value: 'codex_cli', label: 'Codex CLI' },
+  { value: 'gemini_cli', label: 'Gemini CLI' },
+]
+
+const CLI_PROVIDERS = new Set(['claude_code', 'codex_cli', 'gemini_cli'])
 
 function formatNumber(value) {
   return new Intl.NumberFormat('zh-CN').format(Number(value || 0))
@@ -47,8 +58,14 @@ export default function AgentEditorModal({
     avatar: agent.emoji || agent.avatar || '',
     tags: cleanTags(agent.tags || []),
     description: agent.description || '',
+    provider: agent.provider || 'openai_compatible',
+    apiBase: agent.apiBase || '',
+    apiKey: '',
+    clearApiKey: false,
     model: agent.model || '',
+    commandPath: agent.commandPath || '',
     systemPrompt: agent.systemPrompt || '',
+    toolNames: Array.isArray(agent.toolNames) ? agent.toolNames : null,
   })
   const [tagInput, setTagInput] = useState('')
   const [saving, setSaving] = useState(false)
@@ -61,6 +78,12 @@ export default function AgentEditorModal({
   ).length
   const directTaskCount = sessions.filter(session => session.parent_agent_id === agent.id).length
   const groupCount = form.tags.length
+  const isCliProvider = CLI_PROVIDERS.has(form.provider)
+  const canEditProviderConfig = agent.custom
+  const requiresApiKey = form.provider === 'anthropic'
+  const apiKeyStatus = agent.custom
+    ? '留空则保留已保存的 API Key；填写新值会替换。'
+    : '内置 Agent 的 API Key 由后端环境配置管理。'
 
   const setField = (key, value) => {
     setForm(prev => ({ ...prev, [key]: value }))
@@ -92,17 +115,44 @@ export default function AgentEditorModal({
 
   const handleSave = async () => {
     if (saving) return
+    if (agent.custom) {
+      if (!form.name.trim()) {
+        setError('联系人名称不能为空')
+        return
+      }
+      if (!isCliProvider && (!form.apiBase.trim() || !form.model.trim())) {
+        setError('HTTP Agent 需要配置 API Base 和模型名称')
+        return
+      }
+      if (requiresApiKey && !form.apiKey.trim() && !form.clearApiKey) {
+        // Existing keys are intentionally not exposed, so an empty field means
+        // keep the saved value. Validation for missing persisted keys stays on
+        // the backend connection test.
+      }
+    }
     setSaving(true)
     setError('')
     try {
-      await onUpdateAgent(agent.name, {
+      const payload = {
         name: agent.custom ? form.name.trim() : undefined,
         avatar: form.avatar.trim() || agent.emoji || agent.avatar,
         tags: cleanTags(form.tags),
         description: form.description.trim(),
+        provider: agent.custom ? form.provider : undefined,
+        apiBase: agent.custom && !isCliProvider ? form.apiBase.trim() : undefined,
         model: form.model.trim(),
+        commandPath: isCliProvider ? form.commandPath.trim() : undefined,
         systemPrompt: form.systemPrompt.trim(),
-      })
+        toolNames: form.toolNames,
+      }
+      if (agent.custom) {
+        if (form.clearApiKey) {
+          payload.apiKey = ''
+        } else if (form.apiKey.trim()) {
+          payload.apiKey = form.apiKey.trim()
+        }
+      }
+      await onUpdateAgent(agent.name, payload)
       onClose()
     } catch (err) {
       setError(err.message || '保存联系人失败')
@@ -212,6 +262,93 @@ export default function AgentEditorModal({
             </div>
           </div>
 
+          <div className="rounded-xl border border-[#dee0e3] bg-white px-3 py-3">
+            <div className="mb-3 flex items-center gap-1.5 text-xs font-medium text-slate-500">
+              {isCliProvider ? <TerminalSquare size={13} /> : <Server size={13} />}
+              连接配置
+            </div>
+            <div className="space-y-3">
+              <label className="block">
+                <span className="mb-2 block text-xs font-medium text-slate-500">平台类型</span>
+                <select
+                  value={form.provider}
+                  onChange={event => {
+                    const provider = event.target.value
+                    setForm(prev => ({
+                      ...prev,
+                      provider,
+                      apiKey: '',
+                      clearApiKey: false,
+                      commandPath: CLI_PROVIDERS.has(provider) ? prev.commandPath : '',
+                    }))
+                    setError('')
+                  }}
+                  disabled={!canEditProviderConfig}
+                  className="w-full rounded-xl border border-[#dee0e3] bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 disabled:text-slate-400"
+                >
+                  {PROVIDER_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              {isCliProvider ? (
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-500">CLI 命令路径</span>
+                  <input
+                    value={form.commandPath}
+                    onChange={event => setField('commandPath', event.target.value)}
+                    placeholder={form.provider === 'claude_code'
+                      ? '例如 claude 或 C:\\Users\\you\\AppData\\Roaming\\npm\\claude.CMD'
+                      : form.provider === 'gemini_cli'
+                        ? '例如 gemini 或 %APPDATA%\\npm\\gemini.CMD'
+                        : '例如 codex 或 C:\\Users\\you\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe'}
+                    className="w-full rounded-xl border border-[#dee0e3] bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100"
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-400">
+                    留空时使用全局配置、环境变量或自动探测；填写后优先使用这个联系人自己的命令路径。
+                  </span>
+                </label>
+              ) : (
+                <>
+                  <label className="block">
+                    <span className="mb-2 block text-xs font-medium text-slate-500">API Base</span>
+                    <input
+                      value={form.apiBase}
+                      onChange={event => setField('apiBase', event.target.value)}
+                      disabled={!canEditProviderConfig}
+                      placeholder="例如 https://api.example.com/v1"
+                      className="w-full rounded-xl border border-[#dee0e3] bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 disabled:text-slate-400"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-2 block text-xs font-medium text-slate-500">API Key</span>
+                    <input
+                      value={form.apiKey}
+                      onChange={event => setField('apiKey', event.target.value)}
+                      disabled={!canEditProviderConfig || form.clearApiKey}
+                      placeholder="留空保留已保存密钥"
+                      type="password"
+                      className="w-full rounded-xl border border-[#dee0e3] bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 disabled:text-slate-400"
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-400">{apiKeyStatus}</span>
+                    {canEditProviderConfig && (
+                      <label className="mt-2 flex items-center gap-2 text-[12px] text-slate-500">
+                        <input
+                          type="checkbox"
+                          checked={form.clearApiKey}
+                          onChange={event => setField('clearApiKey', event.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-[#3370ff] focus:ring-[#3370ff]"
+                        />
+                        清空已保存 API Key
+                      </label>
+                    )}
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+
           <label className="block">
             <span className="mb-2 block text-xs font-medium text-slate-500">模型 / 标识</span>
             <input
@@ -241,6 +378,8 @@ export default function AgentEditorModal({
               className="w-full resize-none rounded-xl border border-[#dee0e3] bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100"
             />
           </label>
+
+          <AgentToolSelector value={form.toolNames} onChange={value => setField('toolNames', value)} compact />
 
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">

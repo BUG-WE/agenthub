@@ -1,7 +1,7 @@
 import asyncio
 
 from backend.models import ChatMessage
-from backend.services.tools import ToolContext, ToolExecutor, ToolInvocation, build_default_registry
+from backend.services.tools import ToolContext, ToolError, ToolExecutor, ToolInvocation, build_default_registry
 from backend.services.tools.core import TOOL_MODEL_DATA_CHAR_LIMIT
 
 
@@ -54,6 +54,41 @@ def test_default_registry_exposes_v1_tools():
 
     openai_names = {item["function"]["name"] for item in registry.openai_tools()}
     assert "artifact__write" in openai_names
+
+
+def test_registry_filters_openai_tools_by_agent_tool_names():
+    registry = build_default_registry()
+    openai_names = {item["function"]["name"] for item in registry.openai_tools(["artifact.write", "session.search"])}
+
+    assert openai_names == {"artifact__write", "session__search"}
+
+
+def test_executor_rejects_tool_not_enabled_for_agent():
+    async def run():
+        registry = build_default_registry()
+        executor = ToolExecutor(registry)
+
+        try:
+            await executor.execute(
+                ToolContext(
+                    session_id=1,
+                    message_id=1,
+                    agent="Limited",
+                    db_session=_Db(),
+                    allowed_tool_names={"artifact.read"},
+                ),
+                ToolInvocation(
+                    id="t1",
+                    name="artifact.write",
+                    arguments={"type": "code", "filename": "x.py", "content": "x = 1\n"},
+                ),
+            )
+        except ToolError as exc:
+            assert "tool not enabled for agent Limited: artifact.write" in str(exc)
+        else:
+            raise AssertionError("disabled tool should be rejected")
+
+    _run(run())
 
 
 def test_diff_analyze_tool():

@@ -106,10 +106,16 @@ class AgentCreateRequest(BaseModel):
     api_base: str = Field(default="", validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
     api_key: str = Field(default="", validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str = Field(default="", max_length=255)
+    command_path: str = Field(default="", validation_alias=AliasChoices("command_path", "commandPath"), max_length=500)
     system_prompt: str = Field(
         default="",
         validation_alias=AliasChoices("system_prompt", "systemPrompt"),
         max_length=4000,
+    )
+    tool_names: list[str] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("tool_names", "toolNames"),
+        max_length=32,
     )
 
     @model_validator(mode="after")
@@ -147,10 +153,16 @@ class AgentUpdateRequest(BaseModel):
     api_base: str | None = Field(default=None, validation_alias=AliasChoices("api_base", "apiBase"), max_length=500)
     api_key: str | None = Field(default=None, validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str | None = Field(default=None, max_length=255)
+    command_path: str | None = Field(default=None, validation_alias=AliasChoices("command_path", "commandPath"), max_length=500)
     system_prompt: str | None = Field(
         default=None,
         validation_alias=AliasChoices("system_prompt", "systemPrompt"),
         max_length=4000,
+    )
+    tool_names: list[str] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("tool_names", "toolNames"),
+        max_length=32,
     )
 
 
@@ -212,7 +224,13 @@ def serialize_agent(agent: Any) -> dict[str, Any]:
         "model": getattr(agent, "model", ""),
         "tags": list(getattr(agent, "tags", []) or []),
         "apiBase": getattr(agent, "api_base", ""),
+        "commandPath": getattr(agent, "command_path", ""),
         "systemPrompt": getattr(agent, "system_prompt", ""),
+        "toolNames": (
+            list(getattr(agent, "tool_names", []) or [])
+            if getattr(agent, "tool_names", None) is not None
+            else None
+        ),
         "groupChain": bool(getattr(agent, "group_chain", False)),
         "custom": bool(getattr(agent, "custom", False)),
     }
