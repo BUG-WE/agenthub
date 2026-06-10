@@ -264,6 +264,7 @@ export default function AgentDashboard({
   const runningTaskCount = runningLocalTasks.length || stats?.running_task_count || 0
   const configuredTools = Array.isArray(agent.toolNames) ? agent.toolNames : null
   const isCliProvider = ['claude_code', 'codex_cli', 'gemini_cli'].includes(agent.provider)
+  const nativeCapabilities = Array.isArray(agent.nativeCapabilities) ? agent.nativeCapabilities : []
   const toolSummary = configuredTools === null
     ? '默认全工具'
     : configuredTools.length
@@ -540,9 +541,21 @@ export default function AgentDashboard({
                   <span className="truncate text-slate-700">{isCliProvider ? (agent.commandPath || '自动探测') : (agent.apiBase || '系统配置')}</span>
                 </div>
                 <div className="mt-2 flex justify-between gap-3">
-                  <span>工具集</span>
+                  <span>AgentHub 工具</span>
                   <span className="truncate text-slate-700">{toolSummary}</span>
                 </div>
+                {nativeCapabilities.length > 0 && (
+                  <div className="mt-2 flex items-start justify-between gap-3">
+                    <span>平台内置能力</span>
+                    <div className="flex max-w-[260px] flex-wrap justify-end gap-1">
+                      {nativeCapabilities.map(capability => (
+                        <span key={capability.name || capability.label} className="rounded-md border border-amber-100 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700">
+                          {capability.label || capability.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {configuredTools && configuredTools.length > 0 && (
                   <div className="mt-2 flex items-start justify-between gap-3">
                     <span>可用工具</span>

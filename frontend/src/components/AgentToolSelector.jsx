@@ -16,6 +16,9 @@ function permissionLabel(permission) {
 
 export default function AgentToolSelector({
   value = null,
+  defaultValue = null,
+  nativeCapabilities = [],
+  provider = '',
   onChange,
   disabled = false,
   compact = false,
@@ -46,8 +49,11 @@ export default function AgentToolSelector({
   const toolNames = useMemo(() => tools.map(tool => tool.name), [tools])
   const selected = useMemo(() => {
     if (Array.isArray(value)) return new Set(value)
+    if (Array.isArray(defaultValue)) return new Set(defaultValue)
     return new Set(toolNames)
-  }, [toolNames, value])
+  }, [defaultValue, toolNames, value])
+  const isCliProvider = ['claude_code', 'codex_cli', 'gemini_cli'].includes(provider)
+  const hasNativeCapabilities = Array.isArray(nativeCapabilities) && nativeCapabilities.length > 0
 
   const emit = next => {
     onChange?.([...next].filter(name => toolNames.includes(name)))
@@ -84,6 +90,22 @@ export default function AgentToolSelector({
         )}
       </div>
 
+      {hasNativeCapabilities && (
+        <div className="mb-2 rounded-lg border border-amber-100 bg-amber-50 px-2.5 py-2">
+          <div className="text-[11px] font-medium text-amber-700">平台内置能力（不走 AgentHub 工具审计）</div>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {nativeCapabilities.map(capability => (
+              <span key={capability.name || capability.label} className="rounded-md border border-amber-100 bg-white/70 px-1.5 py-0.5 text-[10px] text-amber-700">
+                {capability.label || capability.name}
+              </span>
+            ))}
+          </div>
+          <div className="mt-1 text-[10px] leading-4 text-amber-700/80">
+            CLI Agent 默认只启用 AgentHub 的读取/检索/分析工具；写入产物工具需要显式勾选。
+          </div>
+        </div>
+      )}
+
       {loading && !tools.length ? (
         <div className="flex items-center gap-2 rounded-lg border border-[#dee0e3] bg-white px-3 py-2 text-[12px] text-slate-400">
           <Loader2 size={13} className="animate-spin" />
@@ -118,6 +140,11 @@ export default function AgentToolSelector({
                     <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-400">
                       {permissionLabel(tool.permission)}
                     </span>
+                    {isCliProvider && tool.permission === 'write_session' && (
+                      <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600">
+                        需显式开启
+                      </span>
+                    )}
                   </span>
                   {!compact && <span className="mt-0.5 block line-clamp-2 text-[11px] leading-4 text-slate-400">{tool.description}</span>}
                 </span>

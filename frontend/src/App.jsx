@@ -42,6 +42,8 @@ function normalizeAgent(agent) {
     commandPath: agent.commandPath || '',
     systemPrompt: agent.systemPrompt || '',
     toolNames: Array.isArray(agent.toolNames) ? agent.toolNames : null,
+    defaultToolNames: Array.isArray(agent.defaultToolNames) ? agent.defaultToolNames : null,
+    nativeCapabilities: Array.isArray(agent.nativeCapabilities) ? agent.nativeCapabilities : [],
     custom: Boolean(agent.custom),
     groupChain: agent.groupChain,
   }
@@ -196,6 +198,10 @@ function isToolCallEvent(data) {
     || data?.type === 'tool_call_failed'
 }
 
+function isCliEvent(data) {
+  return data?.type === 'cli_event' && data?.cli_event
+}
+
 function normalizeToolCallEvent(data) {
   const call = data?.tool_call || {}
   if (!call.id) return null
@@ -220,6 +226,12 @@ function normalizeToolCallEvent(data) {
     task_id: call.task_id,
     tool_call_db_id: call.db_id,
   }
+}
+
+function normalizeCliEvent(data) {
+  const event = data?.cli_event || {}
+  if (!event.id) return null
+  return Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined && value !== null))
 }
 
 function taskStatusSteps(status) {
@@ -273,6 +285,19 @@ function mergeToolCallMeta(message, toolCall) {
     calls.push(Object.fromEntries(Object.entries(toolCall).filter(([, value]) => value !== undefined && value !== null)))
   }
   return { ...message, meta: { ...meta, tool_calls: calls } }
+}
+
+function mergeCliEventMeta(message, cliEvent) {
+  if (!message || !cliEvent) return message
+  const meta = { ...(message.meta || {}), kind: message.meta?.kind || 'agent_message' }
+  const events = Array.isArray(meta.cli_events) ? [...meta.cli_events] : []
+  const index = events.findIndex(item => item.id === cliEvent.id)
+  if (index >= 0) {
+    events[index] = { ...events[index], ...cliEvent }
+  } else {
+    events.push(cliEvent)
+  }
+  return { ...message, meta: { ...meta, cli_events: events.slice(-80) } }
 }
 
 function normalizeSession(session) {
@@ -512,6 +537,21 @@ export default function App() {
         const list = prev[sessionId] || []
         const next = list.map(message =>
           message.id === messageId ? mergeToolCallMeta(message, toolCall) : message,
+        )
+        return { ...prev, [sessionId]: next }
+      })
+      updateSessionStatus(sessionId, 'processing')
+      return
+    }
+
+    if (isCliEvent(data)) {
+      const messageId = data.message_id
+      const cliEvent = normalizeCliEvent(data)
+      if (messageId == null || !cliEvent) return
+      setMessagesBySession(prev => {
+        const list = prev[sessionId] || []
+        const next = list.map(message =>
+          message.id === messageId ? mergeCliEventMeta(message, cliEvent) : message,
         )
         return { ...prev, [sessionId]: next }
       })

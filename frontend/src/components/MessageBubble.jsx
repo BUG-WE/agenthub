@@ -53,14 +53,63 @@ function ArtifactOperationRow({ status, className = '' }) {
   const filename = status?.filename || '产物'
   const additions = Number(status?.additions || 0)
   const deletions = Number(status?.deletions || 0)
+  const showStats = status?.showStats === true || status?.artifactType === 'diff'
 
   return (
     <div className={`flex items-center gap-2 px-1 py-1 text-[13px] leading-5 text-slate-400 ${className}`}>
       <Loader2 size={14} className="shrink-0 animate-spin text-slate-400" />
       <span className="shrink-0">{action}</span>
       <span className="min-w-0 truncate font-medium text-[#3370ff]">{filename}</span>
-      <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
-      <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
+      {showStats && (
+        <>
+          <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
+          <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
+        </>
+      )}
+    </div>
+  )
+}
+
+function artifactChangeLabel(artifact) {
+  const changeType = String(artifact?.changeType || artifact?.change_type || '').toLowerCase()
+  if (changeType === 'modified') return '已编辑'
+  if (changeType === 'created') return '已创建'
+  if (changeType === 'deleted') return '已删除'
+  return ''
+}
+
+function ArtifactChangeSummaryRows({ artifacts, className = '' }) {
+  const items = Array.isArray(artifacts) ? artifacts : []
+  const visible = items
+    .map(item => {
+      const label = artifactChangeLabel(item)
+      if (!label) return null
+      return {
+        artifact: item,
+        label,
+        filename: item?.filename || item?.title || '产物',
+        additions: safeNumber(item?.additions ?? item?.stats?.additions),
+        deletions: safeNumber(item?.deletions ?? item?.stats?.deletions),
+      }
+    })
+    .filter(Boolean)
+
+  if (!visible.length) return null
+
+  return (
+    <div className={`space-y-0.5 ${className}`}>
+      {visible.map(({ artifact, label, filename, additions, deletions }, index) => (
+        <div
+          key={artifact?.id || artifact?.filename || `${filename}-${index}`}
+          className="flex max-w-full items-center gap-2 px-1 py-0.5 text-[13px] leading-5 text-slate-400"
+        >
+          <Pencil size={14} className="shrink-0 text-slate-400" />
+          <span className="shrink-0">{label}</span>
+          <span className="min-w-0 truncate font-medium text-[#3370ff]">{filename}</span>
+          <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
+          <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
+        </div>
+      ))}
     </div>
   )
 }
@@ -84,7 +133,7 @@ function toolActionLabel(call) {
   if (isBinary && (name.includes('create') || name.includes('write'))) {
     return call?.status === 'completed' ? '已生成' : call?.status === 'failed' ? '生成失败' : '正在生成'
   }
-  if (name.includes('diff_apply') || name.includes('write') || name.includes('repair') || name.includes('create')) {
+  if (name.includes('diff_apply') || name.includes('edit') || name.includes('write') || name.includes('repair') || name.includes('create')) {
     return call?.status === 'completed' ? '已编辑' : call?.status === 'failed' ? '编辑失败' : '正在编辑'
   }
   if (name.includes('read') || name.includes('search') || name.includes('analyze')) {
@@ -110,6 +159,28 @@ function countBodyLines(value) {
   return text.trim() ? text.split(/\r?\n/).length : 0
 }
 
+function diffLineStats(value) {
+  const text = String(value || '')
+  if (!text.trim()) return null
+  const lines = text.split(/\r?\n/)
+  const looksLikeDiff = lines.some(line =>
+    line.startsWith('diff --git ')
+    || line.startsWith('@@ ')
+    || line.startsWith('--- ')
+    || line.startsWith('+++ ')
+  )
+  if (!looksLikeDiff) return null
+
+  let additions = 0
+  let deletions = 0
+  for (const line of lines) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue
+    if (line.startsWith('+')) additions += 1
+    else if (line.startsWith('-')) deletions += 1
+  }
+  return { additions, deletions }
+}
+
 function formatToolDuration(ms) {
   const value = Math.max(0, Number(ms || 0))
   if (value < 1000) return `${Math.round(value)}ms`
@@ -132,6 +203,7 @@ function toolChangeStats(call) {
   }
   const args = call?.arguments || {}
   const parsed = parseChangeStatsFromText(call?.summary || call?.error || '')
+  const diffStats = diffLineStats(artifact.code ?? artifact.content ?? args.diff)
   const contentLines = countBodyLines(
     artifact.code
       ?? artifact.content
@@ -142,8 +214,8 @@ function toolChangeStats(call) {
       ?? '',
   )
   return {
-    additions: safeNumber(artifact.additions ?? artifact.stats?.additions ?? parsed.additions ?? contentLines),
-    deletions: safeNumber(artifact.deletions ?? artifact.stats?.deletions ?? parsed.deletions ?? 0),
+    additions: safeNumber(artifact.additions ?? artifact.stats?.additions ?? parsed.additions ?? diffStats?.additions ?? contentLines),
+    deletions: safeNumber(artifact.deletions ?? artifact.stats?.deletions ?? parsed.deletions ?? diffStats?.deletions ?? 0),
   }
 }
 
@@ -205,6 +277,145 @@ function ToolUseRows({ calls, className = '' }) {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+function transcriptEventKind(event) {
+  return String(event?.kind || '').toLowerCase()
+}
+
+function transcriptEventTitle(event) {
+  return String(event?.path || event?.tool || event?.command || event?.title || event?.kind || 'event').trim()
+}
+
+function transcriptEventText(event) {
+  const output = String(event?.output || '').trim()
+  const detail = String(event?.detail || '').trim()
+  return output || detail
+}
+
+function transcriptEventSummary(event) {
+  const summary = String(event?.data?.summary || '').trim()
+  return summary || transcriptEventText(event)
+}
+
+function shouldHideTranscriptEvent(event) {
+  const kind = transcriptEventKind(event)
+  const type = String(event?.data?.type || '').toLowerCase()
+  const title = String(event?.title || '').toLowerCase()
+  if (!kind) return true
+  if (kind === 'task' && !event?.detail && !['started', 'finished'].includes(title)) return true
+  if (type.startsWith('thread.') || type.startsWith('turn.') || type.startsWith('session.')) return true
+  return false
+}
+
+function compactTranscriptOutput(text, maxLines = 8) {
+  const value = String(text || '').trim()
+  if (!value) return { text: '', omitted: 0 }
+  const lines = value.split(/\r?\n/)
+  if (lines.length <= maxLines) return { text: value, omitted: 0 }
+  return { text: lines.slice(0, maxLines).join('\n'), omitted: lines.length - maxLines }
+}
+
+function TranscriptMark({ event }) {
+  const failed = event.status === 'failed'
+  const completed = event.status === 'completed'
+  if (!failed && !completed) {
+    return <Loader2 size={13} className="mt-[3px] shrink-0 animate-spin text-[#8FA0BD]" />
+  }
+  return (
+    <span
+      className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${failed ? 'bg-red-500' : 'bg-emerald-500'}`}
+      aria-hidden="true"
+    />
+  )
+}
+
+function TranscriptCommandEvent({ event }) {
+  const failed = event.status === 'failed'
+  const completed = event.status === 'completed'
+  const running = !failed && !completed
+  const command = event.command || event.title || 'command'
+  const { text, omitted } = compactTranscriptOutput(transcriptEventText(event), 8)
+  const verb = failed ? 'Failed' : completed ? 'Ran' : 'Running'
+  return (
+    <div className="space-y-1">
+      <div className={`flex min-w-0 items-start gap-2 text-[13px] leading-5 ${failed ? 'text-red-500' : 'text-[#6B7280]'}`}>
+        <TranscriptMark event={event} />
+        <span className="shrink-0 font-medium">{verb}</span>
+        <code className="min-w-0 truncate rounded bg-[#F2F3F6] px-1.5 py-0.5 font-mono text-[12px] text-[#3370ff]" title={command}>
+          {command}
+        </code>
+        {event.duration_ms != null && <span className="shrink-0 text-[11px] text-slate-300">{formatToolDuration(event.duration_ms)}</span>}
+        {running && <span className="shrink-0 text-[12px] text-slate-400">working</span>}
+      </div>
+      {text && (
+        <pre className="ml-[21px] max-h-52 overflow-hidden whitespace-pre-wrap border-l border-[#E2E8F0] pl-3 font-mono text-[12px] leading-5 text-[#6B7280]">
+          {text}
+          {omitted > 0 && `\n... +${omitted} lines`}
+        </pre>
+      )}
+    </div>
+  )
+}
+
+function TranscriptTextEvent({ event }) {
+  const kind = transcriptEventKind(event)
+  const failed = event.status === 'failed' || kind === 'error' || kind === 'stderr'
+  const title = transcriptEventTitle(event)
+  const text = transcriptEventSummary(event)
+  const changeType = String(event?.data?.changeType || event?.changeType || '').toLowerCase()
+  const additions = safeNumber(event?.data?.additions ?? event?.additions)
+  const deletions = safeNumber(event?.data?.deletions ?? event?.deletions)
+  const label = kind === 'tool'
+    ? 'Called'
+    : kind === 'file'
+      ? changeType === 'created'
+        ? 'Created'
+        : 'Edited'
+      : kind === 'thought'
+        ? ''
+        : kind === 'task'
+          ? event.status === 'completed'
+            ? 'Finished'
+            : event.status === 'failed'
+              ? 'Failed'
+              : 'Starting'
+          : failed
+            ? 'Error'
+            : 'Note'
+  const body = kind === 'thought' ? (text || title) : kind === 'task' ? (text || title) : title
+  const detail = kind === 'thought' ? '' : text
+  return (
+    <div className={`flex min-w-0 items-start gap-2 text-[13px] leading-5 ${failed ? 'text-red-500' : 'text-[#6B7280]'}`}>
+      <TranscriptMark event={event} />
+      {label && <span className="shrink-0 font-medium">{label}</span>}
+      <span className={`min-w-0 ${kind === 'thought' ? 'text-[#374151]' : 'truncate font-medium text-[#3370ff]'}`} title={body}>
+        {body}
+      </span>
+      {kind === 'file' && (additions > 0 || deletions > 0) && (
+        <>
+          <span className="shrink-0 font-medium text-emerald-600">+{additions}</span>
+          <span className="shrink-0 font-medium text-red-500">-{deletions}</span>
+        </>
+      )}
+      {detail && detail !== body && <span className="min-w-0 truncate text-[12px] text-slate-400">{detail}</span>}
+    </div>
+  )
+}
+
+function CliTranscriptRows({ events, className = '' }) {
+  const items = (Array.isArray(events) ? events : []).filter(event => !shouldHideTranscriptEvent(event))
+  if (!items.length) return null
+
+  return (
+    <div className={`space-y-1.5 ${className}`}>
+      {items.map((event, index) => (
+        transcriptEventKind(event) === 'command'
+          ? <TranscriptCommandEvent key={event.id || `${event.kind}-${index}`} event={event} />
+          : <TranscriptTextEvent key={event.id || `${event.kind}-${index}`} event={event} />
+      ))}
     </div>
   )
 }
@@ -657,6 +868,7 @@ function MessageBubble({
   const visibleContent = visibleMessageContent(content)
   const artifacts = artifactItems(artifact)
   const toolCalls = Array.isArray(message.meta?.tool_calls) ? message.meta.tool_calls : []
+  const cliEvents = Array.isArray(message.meta?.cli_events) ? message.meta.cli_events : []
   const kind = message.kind || 'message'
   const isTaskPlan = kind === 'task_plan'
   const isNote = kind === 'note'
@@ -703,6 +915,7 @@ function MessageBubble({
     const showCollapsedBody = canToggle && collapsed
     const foldBody = (
       <>
+        <CliTranscriptRows events={cliEvents} className={visibleContent || reasoning || toolCalls.length ? 'mb-1.5' : ''} />
         <ToolUseRows calls={toolCalls} className={visibleContent || reasoning ? 'mb-1.5' : ''} />
 
         {(reasoning || reasoningStreaming) && (
@@ -806,6 +1019,7 @@ function MessageBubble({
             ) : (
               <div className="space-y-2 text-[15px] leading-7">
                 {foldBody}
+                <ArtifactChangeSummaryRows artifacts={artifacts} />
                 {taskStatus && <TaskStatusCard status={taskStatus} />}
                 {artifacts.filter(item => shouldShowInlineArtifact(item, message, visibleContent)).map((item, index) => (
                   <ArtifactCard
@@ -882,7 +1096,9 @@ function MessageBubble({
             </div>
           )}
 
+          <CliTranscriptRows events={cliEvents} className={visibleContent || toolCalls.length ? 'self-stretch' : ''} />
           <ToolUseRows calls={toolCalls} className={visibleContent ? 'self-stretch' : ''} />
+          <ArtifactChangeSummaryRows artifacts={artifacts} className="self-stretch" />
           {taskStatus && <TaskStatusCard status={taskStatus} />}
           {artifacts.filter(item => shouldShowInlineArtifact(item, message, visibleContent)).map((item, index) => (
             <ArtifactCard

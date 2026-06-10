@@ -227,6 +227,26 @@ const CUSTOM_PROVIDER_OPTIONS = [
   { value: 'gemini_cli', label: 'Gemini CLI' },
 ]
 
+const CLI_PROVIDER_SET = new Set(['claude_code', 'codex_cli', 'gemini_cli'])
+const CLI_DEFAULT_AGENTHUB_TOOLS = ['artifact.read', 'code.diff_analyze', 'session.search']
+const CLI_NATIVE_CAPABILITIES = {
+  claude_code: [
+    { name: 'repo_read', label: '读取代码库' },
+    { name: 'code_edit', label: '代码编辑' },
+    { name: 'shell', label: '命令执行' },
+  ],
+  codex_cli: [
+    { name: 'repo_read', label: '读取代码库' },
+    { name: 'code_edit', label: '代码编辑' },
+    { name: 'review', label: '代码审查' },
+  ],
+  gemini_cli: [
+    { name: 'repo_read', label: '读取代码库' },
+    { name: 'code_generate', label: '代码生成' },
+    { name: 'multimodal', label: '多模态能力' },
+  ],
+}
+
 function CreateTaskModal({ agents, onSubmit, onClose }) {
   const [agentId, setAgentId] = useState(agents[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -356,14 +376,18 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
   const setField = (key, value) => {
     setForm(prev => {
       const next = { ...prev, [key]: value }
-      if (key === 'provider' && !['claude_code', 'codex_cli', 'gemini_cli'].includes(value)) {
+      if (key === 'provider' && CLI_PROVIDER_SET.has(value)) {
+        next.toolNames = CLI_DEFAULT_AGENTHUB_TOOLS
+      }
+      if (key === 'provider' && !CLI_PROVIDER_SET.has(value)) {
         next.commandPath = ''
+        next.toolNames = null
       }
       return next
     })
     setTestResult(null)
   }
-  const isCliProvider = form.provider === 'claude_code' || form.provider === 'codex_cli' || form.provider === 'gemini_cli'
+  const isCliProvider = CLI_PROVIDER_SET.has(form.provider)
   // Only Anthropic strictly needs an api key — vLLM / Ollama / lm-studio /
   // self-hosted OpenAI-compatible endpoints often run without auth.
   const requiresApiKey = form.provider === 'anthropic'
@@ -504,7 +528,13 @@ function AddAgentModal({ onSubmit, onTestConnection, onClose }) {
           className="w-full resize-none px-3.5 py-2.5 bg-slate-50 border border-[#dee0e3] rounded-xl text-sm text-slate-700 placeholder-slate-400 outline-none focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100 transition-all"
         />
       </label>
-      <AgentToolSelector value={form.toolNames} onChange={value => setField('toolNames', value)} />
+      <AgentToolSelector
+        value={form.toolNames}
+        defaultValue={isCliProvider ? CLI_DEFAULT_AGENTHUB_TOOLS : null}
+        nativeCapabilities={CLI_NATIVE_CAPABILITIES[form.provider] || []}
+        provider={form.provider}
+        onChange={value => setField('toolNames', value)}
+      />
       {error && <div className="text-[12px] text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>}
       <div className="text-[11px] text-slate-400 bg-slate-50 border border-[#dee0e3] rounded-lg px-3 py-2">
         名称用于联系人和会话展示；底层模型名称会保留并用于真实 API 调用。

@@ -23,6 +23,24 @@ const PROVIDER_OPTIONS = [
 ]
 
 const CLI_PROVIDERS = new Set(['claude_code', 'codex_cli', 'gemini_cli'])
+const CLI_DEFAULT_AGENTHUB_TOOLS = ['artifact.read', 'code.diff_analyze', 'session.search']
+const CLI_NATIVE_CAPABILITIES = {
+  claude_code: [
+    { name: 'repo_read', label: '读取代码库' },
+    { name: 'code_edit', label: '代码编辑' },
+    { name: 'shell', label: '命令执行' },
+  ],
+  codex_cli: [
+    { name: 'repo_read', label: '读取代码库' },
+    { name: 'code_edit', label: '代码编辑' },
+    { name: 'review', label: '代码审查' },
+  ],
+  gemini_cli: [
+    { name: 'repo_read', label: '读取代码库' },
+    { name: 'code_generate', label: '代码生成' },
+    { name: 'multimodal', label: '多模态能力' },
+  ],
+}
 
 function formatNumber(value) {
   return new Intl.NumberFormat('zh-CN').format(Number(value || 0))
@@ -64,6 +82,7 @@ export default function AgentEditorModal({
     clearApiKey: false,
     model: agent.model || '',
     commandPath: agent.commandPath || '',
+    workingDir: agent.workingDir || '',
     systemPrompt: agent.systemPrompt || '',
     toolNames: Array.isArray(agent.toolNames) ? agent.toolNames : null,
   })
@@ -79,6 +98,10 @@ export default function AgentEditorModal({
   const directTaskCount = sessions.filter(session => session.parent_agent_id === agent.id).length
   const groupCount = form.tags.length
   const isCliProvider = CLI_PROVIDERS.has(form.provider)
+  const defaultToolNames = isCliProvider && Array.isArray(agent.defaultToolNames) ? agent.defaultToolNames : null
+  const nativeCapabilities = isCliProvider
+    ? ((agent.nativeCapabilities || []).length ? agent.nativeCapabilities : (CLI_NATIVE_CAPABILITIES[form.provider] || []))
+    : []
   const canEditProviderConfig = agent.custom
   const requiresApiKey = form.provider === 'anthropic'
   const apiKeyStatus = agent.custom
@@ -142,6 +165,7 @@ export default function AgentEditorModal({
         apiBase: agent.custom && !isCliProvider ? form.apiBase.trim() : undefined,
         model: form.model.trim(),
         commandPath: isCliProvider ? form.commandPath.trim() : undefined,
+        workingDir: isCliProvider ? form.workingDir.trim() : undefined,
         systemPrompt: form.systemPrompt.trim(),
         toolNames: form.toolNames,
       }
@@ -279,7 +303,9 @@ export default function AgentEditorModal({
                       provider,
                       apiKey: '',
                       clearApiKey: false,
+                      toolNames: CLI_PROVIDERS.has(provider) ? CLI_DEFAULT_AGENTHUB_TOOLS : null,
                       commandPath: CLI_PROVIDERS.has(provider) ? prev.commandPath : '',
+                      workingDir: CLI_PROVIDERS.has(provider) ? prev.workingDir : '',
                     }))
                     setError('')
                   }}
@@ -293,6 +319,7 @@ export default function AgentEditorModal({
               </label>
 
               {isCliProvider ? (
+                <>
                 <label className="block">
                   <span className="mb-2 block text-xs font-medium text-slate-500">CLI 命令路径</span>
                   <input
@@ -309,6 +336,19 @@ export default function AgentEditorModal({
                     留空时使用全局配置、环境变量或自动探测；填写后优先使用这个联系人自己的命令路径。
                   </span>
                 </label>
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-500">工作区目录</span>
+                  <input
+                    value={form.workingDir}
+                    onChange={event => setField('workingDir', event.target.value)}
+                    placeholder="例如 D:\\MyProject\\agenthub\\workspace，留空使用项目 workspace"
+                    className="w-full rounded-xl border border-[#dee0e3] bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700 outline-none transition-all focus:border-[#3370ff] focus:ring-2 focus:ring-blue-100"
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-400">
+                    Codex CLI 会以这个目录作为 -C 工作根；Claude/Gemini CLI 会在这个目录启动。留空默认使用 AgentHub 项目内的 workspace。
+                  </span>
+                </label>
+                </>
               ) : (
                 <>
                   <label className="block">
@@ -379,7 +419,14 @@ export default function AgentEditorModal({
             />
           </label>
 
-          <AgentToolSelector value={form.toolNames} onChange={value => setField('toolNames', value)} compact />
+          <AgentToolSelector
+            value={form.toolNames}
+            defaultValue={defaultToolNames}
+            nativeCapabilities={nativeCapabilities}
+            provider={form.provider}
+            onChange={value => setField('toolNames', value)}
+            compact
+          />
 
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-xl border border-[#dee0e3] bg-slate-50 px-3 py-2">

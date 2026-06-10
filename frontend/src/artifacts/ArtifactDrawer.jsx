@@ -203,10 +203,10 @@ export default function ArtifactDrawer({ artifact, onClose, onUpdate, applyConte
   return (
     <div
       className={`flex h-screen min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#dee0e3] bg-white shadow-2xl transition-[width,opacity] duration-200 ease-out ${
-        open ? 'w-[720px] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
+        open ? 'w-[50vw] max-w-[calc(100vw-280px)] pointer-events-auto opacity-100' : 'w-0 border-l-0 pointer-events-none opacity-0'
       }`}
     >
-      <div className="flex h-full w-[720px] min-h-0 flex-col">
+      <div className="flex h-full w-[50vw] max-w-[calc(100vw-280px)] min-h-0 flex-col">
       <div className="px-5 py-4 border-b border-[#dee0e3] flex items-center justify-between shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
