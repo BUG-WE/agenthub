@@ -2,10 +2,17 @@
 __pycache__/
 *.py[cod]
 *.db
+*.db-*
+*.sqlite
 *.sqlite3
+*.sqlite3-*
 .pytest_cache/
+.pytest_tmp/
 .mypy_cache/
 .ruff_cache/
+.coverage
+coverage/
+htmlcov/
 
 # Virtual environments
 .venv/
@@ -34,7 +41,13 @@ Thumbs.db
 
 # Local tool config / logs
 .claude/settings.local.json
+*.log
+*.pid
 frontend/vite-dev.log
 
 # User-uploaded attachments (served via /api/uploads)
 uploads/
+
+# Default CLI agent workspace. Keep the folder, ignore generated contents.
+workspace/*
+!workspace/.gitkeep
