@@ -110,13 +110,14 @@ cd frontend && npm run build
 7. ❌ PM 在环循环必须有 `MAX_ROUNDS` 护栏，禁止无界循环。
 8. ✅ React 组件：**所有 Hooks 必须在任何 early return 之前无条件调用**（曾因 `useMemo` 放在 `if(!session) return` 之后导致整页白屏）。
 9. ✅ 新增 PM schema 字段时，结构校验放 `schema.py`、语义校验放 `validator.py`。
-10. ✅ 改动后跑 `pytest backend/tests`（当前基线 84 passed）+ 前端 `npm run build`。
+10. ✅ 改动后跑 `pytest backend/tests`（当前基线 **159 passed**）+ 前端 `npm run build`。
+    - 注：`test_pm_plumbing` 的 DB 迁移用例在 `agenthub.db` 被运行实例占用时会 `PermissionError`（Windows 文件锁），关闭后端/预览实例后再跑即可。
 
 ---
 
 ## 6. 已知坑（Gotchas）
 
-- **流式串行**：`_commit_and_broadcast_message` 目前**每 chunk `commit` SQLite**，并发 worker 抢写锁 → 并行任务输出在视觉上仍串行。优化方向：流式只推 WS、完成才落库 + 节流 checkpoint（见 `docs/SCHEDULER_PM_DESIGN.md`）。
+- **流式并发（已优化）**：流式过程中 `_broadcast_message` 只推 WS、**不每 chunk commit**；按 `_STREAM_DB_CHECKPOINT_SECONDS / _STREAM_DB_CHECKPOINT_CHARS` 节流 `_checkpoint_message` 落库，完成才最终 commit。并发 worker 不再抢 SQLite 写锁，并行输出真正交错。改这里时务必保持"流式只广播、按节流 checkpoint"的模式，勿退回 per-chunk commit。
 - **两份 PM prompt 曾经发散**：真正生效的是 `services/pm/prompts/`，`registry.PM_ORCHESTRATOR_SYSTEM_PROMPT` 是历史遗留，勿在它上面改 PM 行为。
 - **provider**：Orchestrator 用 vLLM 时可走 `extra_body.guided_json` 强约束输出（近 100% 合法 JSON）；其它 provider 退化到 `compat.py` 容错解析。
 - **侧面板布局**：`ArtifactDrawer` 与 `SchedulerSidebar` 用 `fixed/absolute + transform` 滑入，**不参与主栏 flex 布局**（否则展开会改聊天列宽 → 长消息 reflow 卡顿）。

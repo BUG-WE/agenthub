@@ -1,7 +1,7 @@
 # AgentHub PM 式调度器设计思路
 
 > **定位**：设计/思路文档（不是 Codex 任务书）
-> **关系**：取代 `SCHEDULER_DEVELOPMENT.md`（AICORE/ISA 版）的调度抽象层。底层基建（广播、kind 字段、降级框架）沿用 AICORE 版已落地的代码。
+> **关系**：取代 `SCHEDULER_DEVELOPMENT.md`（AICORE/ISA 版）的调度抽象层。当前实现落地在 `backend/services/pm/`，并由 `dispatcher.py` 接入广播、`kind` 字段和降级框架。
 > **一句话**：调度器的角色是**项目经理**——先判断这事要不要拆，再把任务派给最合适的专科 agent。
 
 ---

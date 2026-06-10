@@ -1,0 +1,91 @@
+<mxfile host="app.diagrams.net" modified="2026-06-10T00:00:00.000Z" agent="AgentHub" version="24.0.0">
+  <diagram name="用户旅程 User Journey" id="agenthub-user-journey">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="700" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- 起点 -->
+        <mxCell id="A" value="打开 AgentHub" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F6F4F1;strokeColor=#DED9D2;fontColor=#1F1D1B;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="40" y="220" width="160" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- 决策 -->
+        <mxCell id="B" value="选择交互" style="rhombus;whiteSpace=wrap;html=1;fillColor=#F6E9E3;strokeColor=#C96442;fontColor=#1F1D1B;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="250" y="212" width="130" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- 单聊支（teal） -->
+        <mxCell id="C" value="选一个 Agent 联系人" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E9F0EF;strokeColor=#9EC2BE;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="440" y="90" width="180" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="F" value="发消息 / 附件" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E9F0EF;strokeColor=#9EC2BE;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="670" y="90" width="170" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="G" value="Agent 流式回复 + 内联产物卡" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E9F0EF;strokeColor=#9EC2BE;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="890" y="90" width="210" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- 群聊支（green） -->
+        <mxCell id="D" value="建群 + 拉入多个 Agent" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F2EA;strokeColor=#9CC9A8;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="440" y="250" width="180" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="I" value="发复合需求 / @指定成员" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F2EA;strokeColor=#9CC9A8;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="670" y="250" width="190" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="J" value="Orchestrator 拆解 → 派人" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F2EA;strokeColor=#9CC9A8;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="910" y="250" width="200" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="K" value="侧栏实时 DAG：并行执行 / 状态" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F2EA;strokeColor=#9CC9A8;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="250" width="220" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="L" value="各成员产出气泡 + PM 汇总" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F2EA;strokeColor=#9CC9A8;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="150" width="220" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- 自建支（warm） -->
+        <mxCell id="E" value="配置 Agent：prompt / 标签 / 工具" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3ECE5;strokeColor=#D8C3AE;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="440" y="410" width="220" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- 共享：产物操作 + 上下文回环 -->
+        <mxCell id="H" value="预览 / 编辑 / 复制 / 应用Diff / 重生成" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#DED9D2;fontColor=#1F1D1B;fontSize=12;fontStyle=1" vertex="1" parent="1">
+          <mxGeometry x="1430" y="90" width="240" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="M" value="Pin 关键产物为上下文锚点" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F6F4F1;strokeColor=#DED9D2;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1180" y="410" width="220" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="N" value="继续追问 / 迭代" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F6F4F1;strokeColor=#DED9D2;fontColor=#1F1D1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="900" y="410" width="180" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- 边 -->
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9A938B;" edge="1" parent="1" source="A" target="B"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e2" value="单聊" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9A938B;fontColor=#6B6660;fontSize=11;" edge="1" parent="1" source="B" target="C"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e3" value="群聊" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9A938B;fontColor=#6B6660;fontSize=11;" edge="1" parent="1" source="B" target="D"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e4" value="自建" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9A938B;fontColor=#6B6660;fontSize=11;" edge="1" parent="1" source="B" target="E"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e5" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9EC2BE;" edge="1" parent="1" source="C" target="F"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e6" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9EC2BE;" edge="1" parent="1" source="F" target="G"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e7" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9EC2BE;" edge="1" parent="1" source="G" target="H"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e8" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9CC9A8;" edge="1" parent="1" source="D" target="I"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e9" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9CC9A8;" edge="1" parent="1" source="I" target="J"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e10" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9CC9A8;" edge="1" parent="1" source="J" target="K"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e11" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9CC9A8;" edge="1" parent="1" source="K" target="L"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e12" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9CC9A8;" edge="1" parent="1" source="L" target="H"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e13" value="用它发起单聊/群聊" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#D8C3AE;fontColor=#9A938B;fontSize=11;" edge="1" parent="1" source="E" target="F"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="e14" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9A938B;" edge="1" parent="1" source="H" target="M"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e15" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#9A938B;" edge="1" parent="1" source="M" target="N"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e16" value="回到对话循环" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#C96442;fontColor=#C96442;fontSize=11;dashed=1;" edge="1" parent="1" source="N" target="F"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <!-- 图例 -->
+        <mxCell id="lg" value="图例：◇决策　▢单聊支(青)　▢群聊支(绿)　▢自建支(暖)　虚线=上下文回环" style="text;html=1;align=left;fontSize=11;fontColor=#9A938B;" vertex="1" parent="1">
+          <mxGeometry x="40" y="500" width="700" height="20" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

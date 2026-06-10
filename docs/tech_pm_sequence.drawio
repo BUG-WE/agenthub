@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" modified="2026-06-10T00:00:00.000Z" agent="AgentHub" version="24.0.0">
+  <diagram id="agenthub_tech_pm_sequence" name="PM Scheduling Sequence">
+    <mxGraphModel dx="1600" dy="1100" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1550" pageHeight="1120" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="title" value="Multi-Agent 调度时序图（群聊 PM 闭环）" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=22;fontStyle=1;fontColor=#1F2937;" vertex="1" parent="1">
+          <mxGeometry x="60" y="40" width="520" height="34" as="geometry"/>
+        </mxCell>
+        <mxCell id="subtitle" value="群聊消息进入 dispatcher 后，由 Orchestrator 规划、TaskGraphExecutor 分层并行执行、PM 复盘返工，最终持久化并广播" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontColor=#4B5563;" vertex="1" parent="1">
+          <mxGeometry x="60" y="78" width="1000" height="28" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="u" value="用户" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#94A3B8;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="70" y="125" width="100" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="ws" value="WebSocket&#xa;chat.py" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0FDF4;strokeColor=#74A77F;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="250" y="125" width="130" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="d" value="dispatcher" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#60A5FA;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="465" y="125" width="120" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="o" value="Orchestrator&#xa;LLM" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D79A2B;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="665" y="125" width="130" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="x" value="TaskGraphExecutor" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FCE7F3;strokeColor=#D16BA5;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="880" y="125" width="150" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="w" value="Worker Agents" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#94A3B8;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1110" y="125" width="140" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="db" value="SQLite" style="shape=cylinder3d;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#F3F4F6;strokeColor=#6B7280;fontColor=#1F2937;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1330" y="122" width="110" height="48" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="lu" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="120" y="175" as="sourcePoint"/><mxPoint x="120" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="lws" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="315" y="175" as="sourcePoint"/><mxPoint x="315" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="ld" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="175" as="sourcePoint"/><mxPoint x="525" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="lo" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="730" y="175" as="sourcePoint"/><mxPoint x="730" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="lx" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="955" y="175" as="sourcePoint"/><mxPoint x="955" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="lw" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="1180" y="175" as="sourcePoint"/><mxPoint x="1180" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="ldb" value="" style="endArrow=none;html=1;dashed=1;strokeColor=#CBD5E1;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="1385" y="175" as="sourcePoint"/><mxPoint x="1385" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+
+        <mxCell id="alt_box" value="alt 用户 @提及成员 / else 进入 PM 流程" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#CBD5E1;fontColor=#64748B;fontSize=12;dashed=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="430" y="255" width="850" height="240" as="geometry"/>
+        </mxCell>
+        <mxCell id="strategy_box" value="alt strategy = single / strategy = plan" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#CBD5E1;fontColor=#64748B;fontSize=12;dashed=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="430" y="570" width="850" height="350" as="geometry"/>
+        </mxCell>
+        <mxCell id="loop_box" value="loop round &lt;= MAX_ROUNDS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#E4A6C8;fontColor=#9D4E7A;fontSize=12;dashed=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;" vertex="1" parent="1">
+          <mxGeometry x="850" y="660" width="430" height="220" as="geometry"/>
+        </mxCell>
+        <mxCell id="validate" value="validate_plan&#xa;assignee 在群成员内 + DAG 无环" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#60A5FA;fontColor=#1F2937;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="450" y="455" width="160" height="54" as="geometry"/>
+        </mxCell>
+        <mxCell id="blocked_note" value="依赖失败时标记 blocked，跳过后续依赖任务" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF7ED;strokeColor=#FDBA74;fontColor=#9A3412;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="855" y="765" width="205" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="fallback_note" value="任一编译/校验失败：降级 legacy 链 + kind=fallback" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF2F2;strokeColor=#FCA5A5;fontColor=#991B1B;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="530" y="965" width="350" height="44" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="m1" value="群聊消息" style="endArrow=block;html=1;rounded=0;strokeColor=#374151;fontColor=#374151;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="120" y="210" as="sourcePoint"/><mxPoint x="315" y="210" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m2" value="handle_message" style="endArrow=block;html=1;rounded=0;strokeColor=#374151;fontColor=#374151;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="315" y="240" as="sourcePoint"/><mxPoint x="525" y="240" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m3" value="直接路由被提及成员（跳过规划）" style="endArrow=block;html=1;rounded=0;strokeColor=#64748B;fontColor=#64748B;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="300" as="sourcePoint"/><mxPoint x="1180" y="300" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m4" value="1. build_task_graph_system_prompt (guided_json)" style="endArrow=block;html=1;rounded=0;strokeColor=#D79A2B;fontColor=#92400E;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="345" as="sourcePoint"/><mxPoint x="730" y="345" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m5" value="TaskGraph {strategy, steps, depends_on}" style="endArrow=block;html=1;rounded=0;dashed=1;strokeColor=#D79A2B;fontColor=#92400E;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="730" y="375" as="sourcePoint"/><mxPoint x="525" y="375" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m6" value="2. build_router_system_prompt(profiles, 标签)" style="endArrow=block;html=1;rounded=0;strokeColor=#D79A2B;fontColor=#92400E;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="405" as="sourcePoint"/><mxPoint x="730" y="405" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m7" value="TaskPlan {tasks[assignee]}" style="endArrow=block;html=1;rounded=0;dashed=1;strokeColor=#D79A2B;fontColor=#92400E;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="730" y="435" as="sourcePoint"/><mxPoint x="525" y="435" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m8" value="广播 kind=task_plan（侧栏渲染 DAG）" style="endArrow=block;html=1;rounded=0;strokeColor=#2E8B49;fontColor=#166534;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="540" as="sourcePoint"/><mxPoint x="315" y="540" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m9" value="单 agent（局部上下文）" style="endArrow=block;html=1;rounded=0;strokeColor=#64748B;fontColor=#64748B;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="620" as="sourcePoint"/><mxPoint x="1180" y="620" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m10" value="拓扑分层" style="endArrow=block;html=1;rounded=0;strokeColor=#9D4E7A;fontColor=#9D4E7A;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="685" as="sourcePoint"/><mxPoint x="955" y="685" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m11" value="同层并行 asyncio.gather：build_worker_prompt(goal + 任务 + 依赖产出)" style="endArrow=block;html=1;rounded=0;strokeColor=#9D4E7A;fontColor=#9D4E7A;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="955" y="725" as="sourcePoint"/><mxPoint x="1180" y="725" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m12" value="产出 status ok/failed" style="endArrow=block;html=1;rounded=0;dashed=1;strokeColor=#9D4E7A;fontColor=#9D4E7A;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="1180" y="755" as="sourcePoint"/><mxPoint x="955" y="755" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m13" value="每任务状态广播 status_callback" style="endArrow=block;html=1;rounded=0;strokeColor=#2E8B49;fontColor=#166534;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="955" y="825" as="sourcePoint"/><mxPoint x="315" y="825" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m14" value="3. build_review_prompt（各任务 status + 产出）" style="endArrow=block;html=1;rounded=0;strokeColor=#D79A2B;fontColor=#92400E;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="955" y="855" as="sourcePoint"/><mxPoint x="730" y="855" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m15" value="Verdict {done | rework[tasks]}" style="endArrow=block;html=1;rounded=0;dashed=1;strokeColor=#D79A2B;fontColor=#92400E;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="730" y="885" as="sourcePoint"/><mxPoint x="955" y="885" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m16" value="done: build_final_summary_note 汇总 / rework: 追加或改派任务" style="endArrow=block;html=1;rounded=0;strokeColor=#4F46E5;fontColor=#4F46E5;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="955" y="915" as="sourcePoint"/><mxPoint x="315" y="915" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m17" value="持久化消息" style="endArrow=block;html=1;rounded=0;strokeColor=#6B7280;fontColor=#6B7280;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="525" y="940" as="sourcePoint"/><mxPoint x="1385" y="940" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="m18" value="流式 + 任务面板实时更新" style="endArrow=block;html=1;rounded=0;dashed=1;strokeColor=#0284C7;fontColor=#0284C7;fontSize=12;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="315" y="1010" as="sourcePoint"/><mxPoint x="120" y="1010" as="targetPoint"/></mxGeometry></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

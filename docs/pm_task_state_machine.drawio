@@ -1,0 +1,104 @@
+<mxfile host="app.diagrams.net" modified="2026-06-10T00:00:00.000Z" agent="AgentHub" version="24.0.0">
+  <diagram name="群聊任务状态机（PM 调度）" id="agenthub-pm-task-state-machine">
+    <mxGraphModel dx="1500" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="860" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="群聊任务状态机（PM 调度）" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=22;fontStyle=1;fontColor=#1F2937;" vertex="1" parent="1">
+          <mxGeometry x="60" y="40" width="380" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="派工单从生成、并行执行、失败复盘、返工重排，到最终汇总的状态流转" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=13;fontColor=#4B5563;" vertex="1" parent="1">
+          <mxGeometry x="60" y="78" width="760" height="28" as="geometry" />
+        </mxCell>
+
+        <mxCell id="start" value="开始" style="ellipse;whiteSpace=wrap;html=1;fillColor=#111827;strokeColor=#111827;fontColor=#FFFFFF;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="70" y="315" width="72" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="pending" value="Pending" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F2EA;strokeColor=#74A77F;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="220" y="322" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="running" value="Running" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E9F0EF;strokeColor=#6EA6A1;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="470" y="322" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="ok" value="Ok" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#58A96A;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="730" y="245" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="failed" value="Failed" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEE2E2;strokeColor=#D66A6A;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="730" y="420" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="blocked" value="Blocked" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE4D6;strokeColor=#D0844F;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="470" y="555" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="rework" value="Rework" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FCE7F3;strokeColor=#D16BA5;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="490" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="done" value="Done" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#818CF8;fontColor=#1F2937;fontSize=15;fontStyle=1;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="245" width="150" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="ok-end" value="结束" style="ellipse;whiteSpace=wrap;html=1;fillColor=#111827;strokeColor=#111827;fontColor=#FFFFFF;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="122" width="72" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="done-end" value="结束" style="ellipse;whiteSpace=wrap;html=1;fillColor=#111827;strokeColor=#111827;fontColor=#FFFFFF;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="238" width="72" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="cutoff-end" value="结束" style="ellipse;whiteSpace=wrap;html=1;fillColor=#111827;strokeColor=#111827;fontColor=#FFFFFF;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="608" width="72" height="72" as="geometry" />
+        </mxCell>
+
+        <mxCell id="lane-primary" value="主执行路径" style="swimlane;html=1;startSize=26;horizontal=1;fillColor=none;strokeColor=#D1D5DB;fontColor=#6B7280;fontSize=12;rounded=1;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="50" y="215" width="1330" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-rework" value="异常与返工路径" style="swimlane;html=1;startSize=26;horizontal=1;fillColor=none;strokeColor=#D1D5DB;fontColor=#6B7280;fontSize=12;rounded=1;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="450" y="405" width="930" height="315" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-start-pending" value="派工单生成&lt;br&gt;kind=task_plan" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#374151;fontColor=#374151;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="start" target="pending">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-pending-running" value="依赖就绪，进入并行层" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#374151;fontColor=#374151;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="pending" target="running">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-pending-blocked" value="直接依赖 failed/blocked" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#B35E31;fontColor=#B35E31;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="pending" target="blocked">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="295" y="584" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-running-ok" value="worker 正常产出" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#2E8B49;fontColor=#2E8B49;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="running" target="ok">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-running-failed" value="worker 抛错/无法完成" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#B45353;fontColor=#B45353;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="running" target="failed">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-ok-end" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#2E8B49;fontColor=#2E8B49;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="ok" target="ok-end">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-failed-rework" value="PM 复盘决定返工/改派" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#B45353;fontColor=#B45353;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="failed" target="rework">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-blocked-rework" value="PM 复盘重排" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#B35E31;fontColor=#B35E31;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="blocked" target="rework">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-rework-pending" value="round+1&lt;br&gt;≤ MAX_ROUNDS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#9D4E7A;fontColor=#9D4E7A;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="rework" target="pending">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1085" y="760" />
+              <mxPoint x="295" y="760" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-rework-cutoff" value="达 MAX_ROUNDS&lt;br&gt;提交当前结果" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#9D4E7A;fontColor=#9D4E7A;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="rework" target="cutoff-end">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-ok-done" value="全部 ok 且目标达成" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4F46E5;fontColor=#4F46E5;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="ok" target="done">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-done-end" value="build_final_summary_note 汇总" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4F46E5;fontColor=#4F46E5;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="done" target="done-end">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" modified="2026-06-10T00:00:00.000Z" agent="AgentHub" version="24.0.0">
+  <diagram id="agenthub_tech_database_er" name="Database ER">
+    <mxGraphModel dx="1700" dy="1100" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1720" pageHeight="1220" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <mxCell id="title" value="数据库 ER 图" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=24;fontStyle=1;fontColor=#111827;" vertex="1" parent="1">
+          <mxGeometry x="70" y="40" width="300" height="36" as="geometry"/>
+        </mxCell>
+        <mxCell id="subtitle" value="SQLite agenthub.db：会话、消息、工具调用、自定义 Agent 与应用配置" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontColor=#4B5563;" vertex="1" parent="1">
+          <mxGeometry x="70" y="78" width="760" height="28" as="geometry"/>
+        </mxCell>
+
+        <!-- SESSIONS -->
+        <mxCell id="sessions_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#43A047;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="70" y="190" width="330" height="330" as="geometry"/>
+        </mxCell>
+        <mxCell id="sessions_header" value="SESSIONS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#43A047;strokeWidth=1;fontColor=#064E3B;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="70" y="190" width="330" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="sessions_fields" value="id PK&lt;br&gt;name&lt;br&gt;type: single | group&lt;br&gt;agents: 成员名列表&lt;br&gt;preview&lt;br&gt;unread&lt;br&gt;status: active | archived (idx)&lt;br&gt;pinned (idx)&lt;br&gt;archived_at&lt;br&gt;last_active_at (idx)&lt;br&gt;created_at" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=13;fontColor=#374151;spacingLeft=18;spacingTop=12;overflow=hidden;" vertex="1" parent="1">
+          <mxGeometry x="70" y="230" width="330" height="290" as="geometry"/>
+        </mxCell>
+
+        <!-- MESSAGES -->
+        <mxCell id="messages_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#2563EB;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="540" y="150" width="520" height="560" as="geometry"/>
+        </mxCell>
+        <mxCell id="messages_header" value="MESSAGES" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1;fontColor=#1E3A8A;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="540" y="150" width="520" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="messages_fields" value="id PK&lt;br&gt;session_id FK&lt;br&gt;sender / avatar&lt;br&gt;content&lt;br&gt;kind: message | note | task_plan | fallback&lt;br&gt;task_id&lt;br&gt;is_user&lt;br&gt;task_status&lt;br&gt;artifact: code | html | file | diff | collection&lt;br&gt;deployment&lt;br&gt;meta: plan_analysis | summary | decision | failure | rework | cutoff&lt;br&gt;reply_to_message_id / reply_snapshot&lt;br&gt;pinned (idx) / pinned_at&lt;br&gt;attachments&lt;br&gt;reasoning&lt;br&gt;created_at (idx)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=13;fontColor=#374151;spacingLeft=18;spacingTop=12;overflow=hidden;" vertex="1" parent="1">
+          <mxGeometry x="540" y="190" width="520" height="520" as="geometry"/>
+        </mxCell>
+
+        <!-- TOOL_CALLS -->
+        <mxCell id="tool_calls_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="190" width="410" height="460" as="geometry"/>
+        </mxCell>
+        <mxCell id="tool_calls_header" value="TOOL_CALLS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1;fontColor=#78350F;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="190" width="410" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="tool_calls_fields" value="id PK&lt;br&gt;session_id FK&lt;br&gt;message_id FK&lt;br&gt;task_id&lt;br&gt;agent&lt;br&gt;tool_call_id&lt;br&gt;tool_name (idx)&lt;br&gt;arguments&lt;br&gt;status: running | completed | failed (idx)&lt;br&gt;result_summary&lt;br&gt;artifact&lt;br&gt;deployment&lt;br&gt;error&lt;br&gt;duration_ms&lt;br&gt;created_at&lt;br&gt;completed_at" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=13;fontColor=#374151;spacingLeft=18;spacingTop=12;overflow=hidden;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="230" width="410" height="420" as="geometry"/>
+        </mxCell>
+
+        <!-- CUSTOM_AGENTS -->
+        <mxCell id="custom_agents_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FDF2F8;strokeColor=#DB2777;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="540" y="820" width="520" height="330" as="geometry"/>
+        </mxCell>
+        <mxCell id="custom_agents_header" value="CUSTOM_AGENTS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FCE7F3;strokeColor=#DB2777;strokeWidth=1;fontColor=#831843;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="540" y="820" width="520" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="custom_agents_fields" value="id PK&lt;br&gt;name UK&lt;br&gt;avatar&lt;br&gt;description&lt;br&gt;tags: 能力标签，PM 路由依据&lt;br&gt;provider&lt;br&gt;api_base / api_key&lt;br&gt;model&lt;br&gt;command_path: CLI agent&lt;br&gt;working_dir&lt;br&gt;system_prompt&lt;br&gt;tool_names: per-agent 工具子集&lt;br&gt;enabled&lt;br&gt;group_chain&lt;br&gt;created_at&lt;br&gt;updated_at" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=13;fontColor=#374151;spacingLeft=18;spacingTop=12;overflow=hidden;" vertex="1" parent="1">
+          <mxGeometry x="540" y="860" width="520" height="290" as="geometry"/>
+        </mxCell>
+
+        <!-- APP_SETTINGS -->
+        <mxCell id="app_settings_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#64748B;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="820" width="410" height="160" as="geometry"/>
+        </mxCell>
+        <mxCell id="app_settings_header" value="APP_SETTINGS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E2E8F0;strokeColor=#64748B;strokeWidth=1;fontColor=#334155;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="820" width="410" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="app_settings_fields" value="key PK&lt;br&gt;value&lt;br&gt;updated_at" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=13;fontColor=#374151;spacingLeft=18;spacingTop=12;overflow=hidden;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="860" width="410" height="120" as="geometry"/>
+        </mxCell>
+
+        <!-- Relationships -->
+        <mxCell id="rel_sessions_messages" value="1:N has" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=2;fontColor=#166534;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="sessions_box" target="messages_box">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="470" y="355"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="rel_messages_tool_calls" value="1:N triggers" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#7C3AED;strokeWidth=2;fontColor=#6D28D9;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="messages_box" target="tool_calls_box">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1130" y="420"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="rel_sessions_tool_calls" value="1:N has" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#D97706;strokeWidth=2;fontColor=#92400E;fontSize=12;endArrow=block;endFill=1;" edge="1" parent="1" source="sessions_box" target="tool_calls_box">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="235" y="125"/>
+              <mxPoint x="1405" y="125"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="legend" value="关系：SESSIONS 1:N MESSAGES；SESSIONS 1:N TOOL_CALLS；MESSAGES 1:N TOOL_CALLS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;fontColor=#475569;fontSize=12;align=left;verticalAlign=middle;spacingLeft=14;" vertex="1" parent="1">
+          <mxGeometry x="70" y="590" width="330" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="note_kind" value="MESSAGES.kind 是 IM 流与调度元信息的分流键：task_plan / fallback 进入侧栏或顶部提示，note 按 meta.subtype 渲染 PM 卡片。" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;fontColor=#475569;fontSize=12;align=left;verticalAlign=middle;spacingLeft=14;" vertex="1" parent="1">
+          <mxGeometry x="70" y="710" width="330" height="110" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

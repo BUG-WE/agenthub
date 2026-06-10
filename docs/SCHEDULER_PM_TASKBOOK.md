@@ -2,6 +2,7 @@
 
 > **读者**：编码 agent（Codex / Claude Code）
 > **设计依据**：`docs/SCHEDULER_PM_DESIGN.md`（先读它，本文档只讲"怎么做"）
+> **当前状态**：历史实施任务书，记录 PM 调度器从 legacy 链式调度改造到 TaskPlan/Verdict 闭环的拆分计划；当前代码已实现于 `backend/services/pm/` 并由 `backend/services/dispatcher.py` 接入。
 > **目标**：在当前 master（legacy 链式调度）基础上**新建** **PM 调度器**（TaskPlan + Verdict + PM 在环执行器）
 > **方法论**：每个 PR 独立可合并、自带测试；契约先冻结，之后测试轨与功能轨并行；每个 PR 只需局部上下文。
 
