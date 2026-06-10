@@ -112,6 +112,7 @@ class CustomAgent(Base):
     api_key: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     model: Mapped[str] = mapped_column(String(255), nullable=False)
     command_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    working_dir: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False, default="")
     tool_names: Mapped[list[str] | None] = mapped_column(JSON, nullable=True, default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

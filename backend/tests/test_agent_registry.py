@@ -1,7 +1,7 @@
 import unittest
 
 from backend.agents import registry
-from backend.agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent
+from backend.agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, CLI_DEFAULT_AGENTHUB_TOOLS, agent_meta_from_custom, get_agent
 from backend.schemas import serialize_agent
 from backend.services.pm.prompts.router import build_router_system_prompt
 from backend.services.pm.prompts.task_graph import build_task_graph_system_prompt
@@ -49,6 +49,16 @@ class AgentRegistryTests(unittest.TestCase):
         payload = serialize_agent(agent_meta_from_custom(Agent()))
 
         self.assertEqual("C:/Tools/codex.exe", payload["commandPath"])
+        self.assertEqual(CLI_DEFAULT_AGENTHUB_TOOLS, payload["toolNames"])
+        self.assertTrue(payload["nativeCapabilities"])
+
+    def test_cli_agent_defaults_to_limited_agenthub_tools_and_native_capabilities(self):
+        agent = get_agent("Codex CLI")
+
+        self.assertEqual(CLI_DEFAULT_AGENTHUB_TOOLS, agent.tool_names)
+        payload = serialize_agent(agent)
+        self.assertEqual(CLI_DEFAULT_AGENTHUB_TOOLS, payload["toolNames"])
+        self.assertTrue(payload["nativeCapabilities"])
 
 
 if __name__ == "__main__":

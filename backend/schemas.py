@@ -107,6 +107,7 @@ class AgentCreateRequest(BaseModel):
     api_key: str = Field(default="", validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str = Field(default="", max_length=255)
     command_path: str = Field(default="", validation_alias=AliasChoices("command_path", "commandPath"), max_length=500)
+    working_dir: str = Field(default="", validation_alias=AliasChoices("working_dir", "workingDir"), max_length=1000)
     system_prompt: str = Field(
         default="",
         validation_alias=AliasChoices("system_prompt", "systemPrompt"),
@@ -154,6 +155,7 @@ class AgentUpdateRequest(BaseModel):
     api_key: str | None = Field(default=None, validation_alias=AliasChoices("api_key", "apiKey"), max_length=500)
     model: str | None = Field(default=None, max_length=255)
     command_path: str | None = Field(default=None, validation_alias=AliasChoices("command_path", "commandPath"), max_length=500)
+    working_dir: str | None = Field(default=None, validation_alias=AliasChoices("working_dir", "workingDir"), max_length=1000)
     system_prompt: str | None = Field(
         default=None,
         validation_alias=AliasChoices("system_prompt", "systemPrompt"),
@@ -216,6 +218,7 @@ def serialize_session(session: Any, preview: str | None = None) -> dict[str, Any
 
 
 def serialize_agent(agent: Any) -> dict[str, Any]:
+    native_capabilities = getattr(agent, "native_capabilities", None) or []
     return {
         "name": agent.name,
         "avatar": agent.avatar,
@@ -225,12 +228,15 @@ def serialize_agent(agent: Any) -> dict[str, Any]:
         "tags": list(getattr(agent, "tags", []) or []),
         "apiBase": getattr(agent, "api_base", ""),
         "commandPath": getattr(agent, "command_path", ""),
+        "workingDir": getattr(agent, "working_dir", ""),
         "systemPrompt": getattr(agent, "system_prompt", ""),
         "toolNames": (
             list(getattr(agent, "tool_names", []) or [])
             if getattr(agent, "tool_names", None) is not None
             else None
         ),
+        "defaultToolNames": list(getattr(agent, "tool_names", []) or []),
+        "nativeCapabilities": [dict(item) for item in native_capabilities],
         "groupChain": bool(getattr(agent, "group_chain", False)),
         "custom": bool(getattr(agent, "custom", False)),
     }

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import shutil
 import sys
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -43,8 +47,27 @@ DASHSCOPE_MODEL = os.getenv("DASHSCOPE_MODEL", "qwen-plus")
 CLAUDE_CODE_COMMAND = os.getenv("CLAUDE_CODE_COMMAND", "claude")
 CLAUDE_CODE_MAX_TURNS = os.getenv("CLAUDE_CODE_MAX_TURNS", "3")
 CODEX_COMMAND = os.getenv("CODEX_COMMAND", "")
-CODEX_SANDBOX = os.getenv("CODEX_SANDBOX", "read-only")
+CODEX_SANDBOX = os.getenv("CODEX_SANDBOX", "workspace-write")
 AGENT_CLI_TIMEOUT_SECONDS = float(os.getenv("AGENT_CLI_TIMEOUT_SECONDS", "180"))
+AGENTHUB_ROOT = Path(__file__).resolve().parents[2]
+AGENTHUB_WORKSPACE_ROOT = AGENTHUB_ROOT / "workspace"
+AGENT_CLI_WORKDIR = os.getenv("AGENT_CLI_WORKDIR", "").strip()
+AGENTHUB_CLI_FILE_ARTIFACT_LIMIT_BYTES = int(os.getenv("AGENTHUB_CLI_FILE_ARTIFACT_LIMIT_BYTES", "1048576") or 1048576)
+_CLI_IGNORED_DIRS = {
+    ".git", ".hg", ".svn", ".idea", ".vscode", "node_modules", ".venv", "venv",
+    "__pycache__", ".pytest_cache", "dist", "build", ".next", ".vite",
+}
+_CLI_BINARY_EXTENSIONS = {
+    "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz", "tar", "7z",
+    "doc", "docx", "ppt", "pptx", "xls", "xlsx", "exe", "dll", "so", "dylib",
+}
+_CLI_CODE_EXTENSIONS = {
+    "py", "js", "jsx", "ts", "tsx", "mjs", "cjs", "java", "kt", "scala",
+    "c", "h", "cc", "cpp", "hpp", "go", "rs", "rb", "php", "swift", "cs",
+    "sh", "bash", "zsh", "ps1", "bat", "cmd", "css", "scss", "json", "xml",
+    "yaml", "yml", "toml", "ini", "sql", "md", "markdown", "vue", "svelte",
+}
+CliFileSnapshot = dict[str, Any]
 
 
 def _env_optional_int(name: str) -> int | None:
@@ -94,12 +117,48 @@ class ToolCallDelta:
     arguments: dict[str, Any]
 
 
+@dataclass(slots=True)
+class CliEventDelta:
+    id: str
+    provider: str
+    kind: str
+    status: str
+    title: str
+    detail: str = ""
+    command: str = ""
+    path: str = ""
+    tool: str = ""
+    output: str = ""
+    duration_ms: int | None = None
+    data: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            key: value
+            for key, value in {
+                "id": self.id,
+                "provider": self.provider,
+                "kind": self.kind,
+                "status": self.status,
+                "title": self.title,
+                "detail": self.detail,
+                "command": self.command,
+                "path": self.path,
+                "tool": self.tool,
+                "output": self.output,
+                "duration_ms": self.duration_ms,
+                "data": self.data,
+            }.items()
+            if value not in (None, "")
+        }
+
+
 class AgentAdapter(ABC):
     provider: str
     label: str
 
     @abstractmethod
-    async def stream(self, messages: list[Any], agent: Any) -> AsyncIterator[str]:
+    async def stream(self, messages: list[Any], agent: Any) -> AsyncIterator[Any]:
         """Stream a provider response as plain text chunks."""
         if False:
             yield ""
@@ -179,6 +238,31 @@ def _agent_cli_command(agent: Any) -> str:
         or _attr(agent, "commandPath", "")
         or _attr(agent, "cli_command", "")
     ).strip()
+
+
+def _agent_working_dir(agent: Any) -> str:
+    return str(
+        _attr(agent, "working_dir", "")
+        or _attr(agent, "workingDir", "")
+        or _attr(agent, "workspace", "")
+        or _attr(agent, "workspace_dir", "")
+        or ""
+    ).strip()
+
+
+def _resolve_cli_workdir(agent: Any | None = None) -> str:
+    def default_workspace() -> str:
+        try:
+            AGENTHUB_WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
+            return str(AGENTHUB_WORKSPACE_ROOT)
+        except OSError:
+            return str(AGENTHUB_ROOT)
+
+    raw = _agent_working_dir(agent or {}) or AGENT_CLI_WORKDIR
+    if not raw:
+        return default_workspace()
+    expanded = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+    return expanded if os.path.isdir(expanded) else default_workspace()
 
 
 def _cli_default_command(provider: str) -> str:
@@ -395,6 +479,23 @@ def _history_to_prompt(messages: list[Any], agent: Any) -> str:
     return "\n".join(lines).strip()
 
 
+def _cli_execution_prompt(messages: list[Any], agent: Any, provider: str, workdir: str) -> str:
+    base = _history_to_prompt(messages, agent)
+    if provider != "codex_cli":
+        return base
+    instructions = (
+        "AgentHub CLI execution contract:\n"
+        f"- Work in this workspace: {workdir}\n"
+        "- For deliverables such as webpages, code, documents, or games, create or edit real files in the workspace instead of only replying with code.\n"
+        "- Before doing file work, briefly state the concrete next action in user-visible text.\n"
+        "- Use shell/file tools when inspecting or writing files so AgentHub can show the execution transcript.\n"
+        "- Keep the final answer concise and mention the created or changed filenames.\n"
+        "- Do not reveal private hidden reasoning; only show actionable progress, commands, and results.\n"
+        "AgentHub CLI 执行约定：需要交付网页、代码、文档或小游戏时，请在 workspace 中创建/修改真实文件；先简短说明下一步，再使用命令/文件操作完成，最后只总结文件名。"
+    )
+    return f"{instructions}\n\n{base}".strip()
+
+
 def _decode_output(data: bytes | None) -> str:
     """Decode CLI output that may mix UTF-8 agent text with local tool logs.
 
@@ -444,9 +545,604 @@ def _clean_cli_output(text: str) -> str:
         text,
         flags=re.IGNORECASE | re.MULTILINE,
     )
+    text = re.sub(
+        r'^\s*成功\s*[:：].*(?:PID\s+\d+|The process with PID\s+\d+).*$',
+        '',
+        text,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
     # Remove empty lines created by the above
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
+
+
+def _cli_relative_path(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _snapshot_workspace(root: str | None) -> dict[str, CliFileSnapshot]:
+    if not root:
+        return {}
+    base = Path(root)
+    if not base.exists() or not base.is_dir():
+        return {}
+    snapshot: dict[str, CliFileSnapshot] = {}
+    for path in base.rglob("*"):
+        try:
+            if not path.is_file():
+                continue
+            relative = _cli_relative_path(base, path)
+            parts = set(Path(relative).parts)
+            if parts & _CLI_IGNORED_DIRS:
+                continue
+            stat = path.stat()
+            if stat.st_size > AGENTHUB_CLI_FILE_ARTIFACT_LIMIT_BYTES:
+                continue
+            data = path.read_bytes()
+            digest = hashlib.sha1(data).hexdigest()
+            entry: CliFileSnapshot = {
+                "mtime_ns": int(stat.st_mtime_ns),
+                "size": int(stat.st_size),
+                "digest": digest,
+            }
+            try:
+                entry["content"] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+            snapshot[relative] = entry
+        except OSError:
+            continue
+    return snapshot
+
+
+def _line_delta_stats(before: str, after: str) -> dict[str, int]:
+    import difflib
+
+    additions = 0
+    deletions = 0
+    for line in difflib.ndiff((before or "").splitlines(), (after or "").splitlines()):
+        if line.startswith("+ "):
+            additions += 1
+        elif line.startswith("- "):
+            deletions += 1
+    return {"additions": additions, "deletions": deletions}
+
+
+def _cli_file_language(filename: str) -> str:
+    name = (filename or "").lower()
+    ext = name.rsplit(".", 1)[-1] if "." in name else name
+    aliases = {
+        "py": "python",
+        "js": "javascript",
+        "jsx": "jsx",
+        "ts": "typescript",
+        "tsx": "tsx",
+        "md": "markdown",
+        "html": "html",
+        "htm": "html",
+        "css": "css",
+        "json": "json",
+        "yml": "yaml",
+    }
+    return aliases.get(ext, ext if ext else "text")
+
+
+def _cli_artifact_type(filename: str, text: str, binary: bool) -> str:
+    if binary:
+        return "file"
+    name = (filename or "").lower()
+    ext = name.rsplit(".", 1)[-1] if "." in name else name
+    head = (text or "")[:512].lstrip().lower()
+    if ext in {"html", "htm", "xhtml"} or head.startswith("<!doctype html") or head.startswith("<html") or "<body" in head:
+        return "html"
+    if ext in {"diff", "patch"}:
+        return "diff"
+    if ext in _CLI_CODE_EXTENSIONS:
+        return "code"
+    return "file"
+
+
+def _read_cli_artifact_file(path: Path) -> tuple[str, bool, str]:
+    ext = path.suffix.lower().lstrip(".")
+    data = path.read_bytes()
+    if ext in _CLI_BINARY_EXTENSIONS:
+        return base64.b64encode(data).decode("ascii"), True, "base64"
+    try:
+        return data.decode("utf-8"), False, ""
+    except UnicodeDecodeError:
+        return base64.b64encode(data).decode("ascii"), True, "base64"
+
+
+def _workspace_change_events(
+    *,
+    root: str | None,
+    before: dict[str, CliFileSnapshot],
+    provider: str,
+    start_index: int,
+    status: str = "completed",
+    include_artifacts: bool = True,
+) -> tuple[list[CliEventDelta], list[dict[str, Any]], dict[str, CliFileSnapshot]]:
+    if not root:
+        return [], [], before
+    base = Path(root)
+    if not base.exists() or not base.is_dir():
+        return [], [], before
+
+    after = _snapshot_workspace(root)
+    changed = [
+        relative
+        for relative, current in after.items()
+        if relative not in before or before.get(relative) != current
+    ]
+    changed.sort(key=lambda item: (0 if item not in before else 1, item))
+
+    events: list[CliEventDelta] = []
+    artifacts: list[dict[str, Any]] = []
+    for offset, relative in enumerate(changed[:12]):
+        path = base / relative
+        try:
+            content, binary, encoding = _read_cli_artifact_file(path)
+        except OSError:
+            continue
+        if binary:
+            stats = {"additions": 0, "deletions": 0}
+        elif relative in before and isinstance(before[relative].get("content"), str):
+            stats = _line_delta_stats(str(before[relative].get("content") or ""), content)
+        else:
+            stats = {"additions": len(content.splitlines()), "deletions": 0}
+        change_type = "created" if relative not in before else "modified"
+        artifact_type = _cli_artifact_type(relative, content if not binary else "", binary)
+        artifact: dict[str, Any] = {
+            "id": f"cli-{hashlib.sha1(f'{relative}:{after[relative].get('digest', '')}'.encode('utf-8')).hexdigest()[:12]}",
+            "type": artifact_type,
+            "title": Path(relative).name,
+            "filename": relative,
+            "language": _cli_file_language(relative),
+            "changeType": change_type,
+            **stats,
+        }
+        if encoding:
+            artifact["encoding"] = encoding
+            artifact["content"] = content
+            artifact["code"] = content
+        elif artifact_type == "file":
+            artifact["content"] = content
+            artifact["code"] = content
+        else:
+            artifact["code"] = content
+        if include_artifacts:
+            artifacts.append(artifact)
+        events.append(
+            CliEventDelta(
+                id=f"{provider}-workspace-{hashlib.sha1(relative.encode('utf-8')).hexdigest()[:10]}",
+                provider=provider,
+                kind="file",
+                status=status,
+                title=relative,
+                path=relative,
+                detail="created" if change_type == "created" else "modified",
+                data={
+                    "changeType": change_type,
+                    "artifact": artifact,
+                    "additions": stats["additions"],
+                    "deletions": stats["deletions"],
+                },
+            )
+        )
+    if len(changed) > 12:
+        events.append(
+            CliEventDelta(
+                id=f"{provider}-workspace-more",
+                provider=provider,
+                kind="file",
+                status=status,
+                title=f"+{len(changed) - 12} more files",
+                detail="workspace changes truncated",
+            )
+        )
+    return events, artifacts, after
+
+
+def _artifact_fence_from_cli_files(artifacts: list[dict[str, Any]]) -> str:
+    if not artifacts:
+        return ""
+    payload: dict[str, Any] = {"artifacts": artifacts}
+    html = next((item for item in artifacts if item.get("type") == "html"), None)
+    if html:
+        payload["deployment"] = {
+            "status": "ready",
+            "inline": True,
+            "artifactId": html.get("id"),
+            "artifactTitle": html.get("title") or html.get("filename"),
+            "artifact": html,
+        }
+    return "\n\n```agenthub-artifact\n" + json.dumps(payload, ensure_ascii=False) + "\n```"
+
+
+def _trim_event_text(value: Any, limit: int = 600) -> str:
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "..."
+
+
+def _event_id(provider: str, kind: str, title: str, index: int) -> str:
+    digest = hashlib.sha1(f"{provider}:{kind}:{title}:{index}".encode("utf-8")).hexdigest()[:10]
+    return f"{provider}-{index}-{digest}"
+
+
+def _stable_cli_event_id(payload: dict[str, Any], *, provider: str, kind: str, title: str, index: int) -> str:
+    raw = _first_string(
+        payload.get("id"),
+        payload.get("item_id"),
+        payload.get("tool_call_id"),
+        payload.get("call_id"),
+        _nested(payload, "item", "id"),
+        _nested(payload, "msg", "id"),
+        _nested(payload, "tool_call", "id"),
+        _nested(payload, "call", "id"),
+    )
+    if raw:
+        digest = hashlib.sha1(f"{provider}:{raw}".encode("utf-8")).hexdigest()[:10]
+        return f"{provider}-{digest}"
+    return _event_id(provider, kind, title, index)
+
+
+def _first_string(*values: Any) -> str:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _nested(source: dict[str, Any], *path: str) -> Any:
+    value: Any = source
+    for key in path:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def _event_item(payload: dict[str, Any]) -> dict[str, Any]:
+    item = payload.get("item")
+    return item if isinstance(item, dict) else {}
+
+
+def _event_msg(payload: dict[str, Any]) -> dict[str, Any]:
+    msg = payload.get("msg")
+    return msg if isinstance(msg, dict) else {}
+
+
+def _event_item_type(payload: dict[str, Any]) -> str:
+    return str(_event_item(payload).get("type") or "").lower()
+
+
+def _event_msg_type(payload: dict[str, Any]) -> str:
+    return str(_event_msg(payload).get("type") or "").lower()
+
+
+def _stringify_json(value: Any, limit: int = 600) -> str:
+    if value in (None, "", [], {}):
+        return ""
+    if isinstance(value, str):
+        return _trim_event_text(value, limit)
+    try:
+        return _trim_event_text(json.dumps(value, ensure_ascii=False), limit)
+    except TypeError:
+        return _trim_event_text(value, limit)
+
+
+def _extract_text_from_json_event(payload: dict[str, Any]) -> str:
+    candidates = [
+        payload.get("result"),
+        payload.get("response"),
+        payload.get("message"),
+        payload.get("text"),
+        payload.get("content"),
+        _nested(payload, "event", "delta", "text"),
+        _nested(payload, "event", "delta", "content"),
+        _nested(payload, "delta", "text"),
+        _nested(payload, "delta", "content"),
+        _nested(payload, "message", "content"),
+        _nested(payload, "assistant", "content"),
+        _nested(payload, "msg", "content"),
+        _nested(payload, "msg", "message"),
+        _nested(payload, "item", "text"),
+        _nested(payload, "item", "response"),
+    ]
+    for value in candidates:
+        if isinstance(value, str) and value:
+            return value
+    message = payload.get("message")
+    if isinstance(message, dict):
+        content = message.get("content")
+        if isinstance(content, list):
+            parts: list[str] = []
+            for item in content:
+                if isinstance(item, dict):
+                    parts.append(str(item.get("text") or item.get("content") or ""))
+            return "".join(parts)
+    return ""
+
+
+def _extract_reasoning_from_json_event(payload: dict[str, Any]) -> str:
+    candidates = [
+        payload.get("reasoning"),
+        payload.get("thinking"),
+        payload.get("analysis"),
+        _nested(payload, "event", "delta", "thinking"),
+        _nested(payload, "event", "delta", "reasoning"),
+        _nested(payload, "delta", "reasoning"),
+        _nested(payload, "delta", "thinking"),
+        _nested(payload, "message", "reasoning"),
+        _nested(payload, "msg", "reasoning"),
+        _nested(payload, "item", "text"),
+    ]
+    for value in candidates:
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _json_event_tool_name(payload: dict[str, Any]) -> str:
+    return _first_string(
+        payload.get("tool"),
+        payload.get("tool_name"),
+        payload.get("name"),
+        _nested(payload, "tool", "name"),
+        _nested(payload, "toolCall", "name"),
+        _nested(payload, "tool_call", "name"),
+        _nested(payload, "function", "name"),
+        _nested(payload, "msg", "tool"),
+        _nested(payload, "msg", "name"),
+        _nested(payload, "item", "tool_name"),
+        _nested(payload, "item", "tool"),
+        _nested(payload, "item", "name"),
+    )
+
+
+def _json_event_command(payload: dict[str, Any]) -> str:
+    return _first_string(
+        payload.get("command"),
+        payload.get("cmd"),
+        _nested(payload, "command", "cmd"),
+        _nested(payload, "exec", "cmd"),
+        _nested(payload, "call", "command"),
+        _nested(payload, "msg", "command"),
+        _nested(payload, "item", "command"),
+    )
+
+
+def _json_event_path(payload: dict[str, Any]) -> str:
+    return _first_string(
+        payload.get("path"),
+        payload.get("file"),
+        payload.get("filename"),
+        payload.get("file_path"),
+        _nested(payload, "file", "path"),
+        _nested(payload, "patch", "path"),
+        _nested(payload, "msg", "path"),
+        _nested(payload, "msg", "file"),
+        _nested(payload, "item", "path"),
+    )
+
+
+def _json_event_status(payload: dict[str, Any]) -> str:
+    event_type = str(payload.get("type") or payload.get("event") or payload.get("kind") or "").lower()
+    raw = str(
+        payload.get("status")
+        or payload.get("state")
+        or payload.get("outcome")
+        or _nested(payload, "msg", "status")
+        or _nested(payload, "item", "status")
+        or ""
+    ).lower()
+    combined = f"{event_type} {raw}"
+    if any(token in combined for token in ("fail", "error", "denied", "cancel")):
+        return "failed"
+    if any(token in combined for token in ("complete", "success", "done", "finished")):
+        return "completed"
+    return "running"
+
+
+def _json_event_summary(payload: dict[str, Any]) -> str:
+    item = _event_item(payload)
+    msg = _event_msg(payload)
+    return _first_string(
+        payload.get("summary"),
+        payload.get("detail"),
+        payload.get("title"),
+        _nested(payload, "message", "summary"),
+        _nested(payload, "message", "content"),
+        msg.get("summary"),
+        msg.get("message"),
+        msg.get("content"),
+        item.get("summary"),
+        item.get("message"),
+        item.get("text"),
+    )
+
+
+def _json_event_output(payload: dict[str, Any]) -> str:
+    item = _event_item(payload)
+    msg = _event_msg(payload)
+    return _stringify_json(
+        msg.get("output")
+        or msg.get("stdout")
+        or msg.get("stderr")
+        or item.get("output")
+        or item.get("stdout")
+        or item.get("stderr")
+        or payload.get("output")
+        or payload.get("stdout")
+        or payload.get("stderr"),
+        limit=2400,
+    )
+
+
+def _json_event_is_hidden_lifecycle(event_type: str) -> bool:
+    if not event_type:
+        return False
+    hidden = {
+        "thread.started",
+        "thread.updated",
+        "thread.completed",
+        "session.started",
+        "session.updated",
+        "session.completed",
+        "turn.started",
+        "turn.completed",
+        "turn.updated",
+        "response.started",
+        "response.completed",
+    }
+    if event_type in hidden:
+        return True
+    return event_type.startswith(("thread.", "session.", "turn.")) and not any(
+        token in event_type for token in ("fail", "error", "cancel")
+    )
+
+
+def _normalize_cli_json_event(payload: dict[str, Any], *, provider: str, index: int) -> tuple[str, CliEventDelta | None]:
+    event_type = str(payload.get("type") or payload.get("event") or payload.get("kind") or "").lower()
+    item_type = _event_item_type(payload)
+    msg_type = _event_msg_type(payload)
+    item = _event_item(payload)
+    msg = _event_msg(payload)
+    text = _extract_text_from_json_event(payload)
+    reasoning = _extract_reasoning_from_json_event(payload)
+
+    if _json_event_is_hidden_lifecycle(event_type):
+        return "", None
+
+    if (item_type == "agent_message" or msg_type in {"agent_message", "assistant_message"}) and text:
+        return text, None
+    if (item_type == "reasoning" or msg_type == "reasoning") and reasoning:
+        title = _trim_event_text(reasoning, 220)
+        return "", CliEventDelta(
+            id=_stable_cli_event_id(payload, provider=provider, kind="thought", title=title, index=index),
+            provider=provider,
+            kind="thought",
+            status=_json_event_status(payload),
+            title=title,
+            detail=_trim_event_text(reasoning, 1200),
+            data={"type": event_type} if event_type else None,
+        )
+    if reasoning and not text and item_type not in {"command_execution", "file_change", "mcp_tool_call", "tool_call"} and msg_type not in {"command_execution", "file_change", "mcp_tool_call", "tool_call"}:
+        title = _trim_event_text(reasoning, 220)
+        return "", CliEventDelta(
+            id=_stable_cli_event_id(payload, provider=provider, kind="thought", title=title, index=index),
+            provider=provider,
+            kind="thought",
+            status=_json_event_status(payload),
+            title=title,
+            detail=_trim_event_text(reasoning, 1200),
+            data={"type": event_type} if event_type else None,
+        )
+    if text and event_type in {"assistant_message", "message", "content", "text", "response", "result", "agent_message"}:
+        return text, None
+
+    tool = _json_event_tool_name(payload)
+    command = _json_event_command(payload)
+    path = _json_event_path(payload)
+    status = _json_event_status(payload)
+
+    kind = "log"
+    title = ""
+    detail = ""
+    if item_type in {"mcp_tool_call", "tool_call"} or msg_type in {"mcp_tool_call", "tool_call"} or "tool" in event_type or tool:
+        kind = "tool"
+        title = tool or "tool"
+        detail = _stringify_json(msg.get("arguments") or msg.get("input") or item.get("arguments") or item.get("input") or payload.get("arguments") or payload.get("input") or payload.get("params"))
+    elif item_type == "command_execution" or msg_type == "command_execution" or "exec" in event_type or "command" in event_type or command:
+        kind = "command"
+        title = command or "command"
+        detail = _json_event_output(payload)
+    elif item_type == "file_change" or msg_type == "file_change" or "patch" in event_type or "file" in event_type or "edit" in event_type or path:
+        kind = "file"
+        title = path or payload.get("title") or "file"
+        detail = _stringify_json(msg.get("diff") or msg.get("change") or msg.get("summary") or item.get("diff") or item.get("change") or item.get("summary") or payload.get("diff") or payload.get("change") or payload.get("summary"))
+    elif "task" in event_type or "turn" in event_type or "session" in event_type:
+        kind = "task"
+        title = _first_string(payload.get("title"), payload.get("message"), event_type) or "task"
+        detail = _stringify_json(payload.get("summary") or payload.get("detail"))
+    elif payload.get("error"):
+        kind = "error"
+        status = "failed"
+        title = "error"
+        detail = _stringify_json(payload.get("error"))
+    else:
+        title = _first_string(payload.get("title"), payload.get("message"), event_type) or "event"
+        detail = _stringify_json(payload)
+
+    if text and kind != "log":
+        detail = detail or _trim_event_text(text)
+
+    return "", CliEventDelta(
+        id=_stable_cli_event_id(payload, provider=provider, kind=kind, title=title, index=index),
+        provider=provider,
+        kind=kind,
+        status=status,
+        title=_trim_event_text(title, 160),
+        detail=detail,
+        command=_trim_event_text(command, 240),
+        path=_trim_event_text(path, 240),
+        tool=_trim_event_text(tool, 160),
+        output=detail if kind == "command" else "",
+        data={
+            key: value
+            for key, value in {
+                "type": event_type,
+                "summary": _trim_event_text(_json_event_summary(payload), 600),
+            }.items()
+            if value
+        } or None,
+    )
+
+
+def _cli_line_outputs(
+    text: str,
+    *,
+    stream_name: str,
+    provider: str,
+    index: int,
+    json_mode: bool,
+) -> tuple[list[Any], int, bool]:
+    stripped = text.strip()
+    if not stripped:
+        return [], index, json_mode
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            payload = json.loads(stripped)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            content, event = _normalize_cli_json_event(payload, provider=provider, index=index)
+            outputs: list[Any] = []
+            if event:
+                outputs.append(event)
+            if content:
+                outputs.append(content)
+            return outputs, index + 1, True
+
+    if stream_name == "stderr" or json_mode:
+        status = "failed" if stream_name == "stderr" and any(word in stripped.lower() for word in ("error", "failed", "panic")) else "running"
+        return [
+            CliEventDelta(
+                id=_event_id(provider, stream_name, stripped, index),
+                provider=provider,
+                kind="stderr" if stream_name == "stderr" else "log",
+                status=status,
+                title=stream_name,
+                detail=_trim_event_text(stripped),
+            )
+        ], index + 1, json_mode
+
+    return [text], index, json_mode
 
 
 async def _run_cli(
@@ -517,6 +1213,319 @@ async def _run_cli(
         _clean_cli_output(_decode_output(stdout)),
         _clean_cli_output(_decode_output(stderr)),
     )
+
+
+async def _stream_cli(
+    args: list[str],
+    *,
+    provider: str,
+    timeout: float = AGENT_CLI_TIMEOUT_SECONDS,
+    input_text: str | None = None,
+    cwd: str | None = None,
+) -> AsyncIterator[Any]:
+    executable = shutil.which(args[0]) or args[0]
+    input_bytes = input_text.encode("utf-8") if input_text is not None else None
+    working_dir = cwd or str(AGENTHUB_ROOT)
+    started_at = time.monotonic()
+    workspace_before = _snapshot_workspace(working_dir)
+    progress_workspace_before = dict(workspace_before)
+    env = os.environ.copy()
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    if sys.platform != "win32":
+        env.setdefault("LC_ALL", "C.UTF-8")
+        env.setdefault("LANG", "C.UTF-8")
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            *args[1:],
+            stdin=asyncio.subprocess.PIPE if input_bytes is not None else None,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            cwd=working_dir,
+        )
+    except (NotImplementedError, RuntimeError):
+        async for item in _stream_cli_threaded(
+            [executable, *args[1:]],
+            provider=provider,
+            timeout=timeout,
+            input_bytes=input_bytes,
+            env=env,
+            cwd=working_dir,
+        ):
+            yield item
+        return
+    except FileNotFoundError:
+        yield CliEventDelta(_event_id(provider, "error", args[0], 0), provider, "error", "failed", args[0], f"command not found: {args[0]}")
+        yield f"[{provider} command not found: {args[0]}]\n\n"
+        return
+    except OSError as exc:
+        yield CliEventDelta(_event_id(provider, "error", args[0], 0), provider, "error", "failed", args[0], str(exc))
+        yield f"[{provider} command failed to start: {exc}]\n\n"
+        return
+
+    lifecycle_event_id = _event_id(provider, "task", "lifecycle", 0)
+    yield CliEventDelta(
+        lifecycle_event_id,
+        provider,
+        "task",
+        "running",
+        "started",
+        "CLI process started",
+        data={"cwd": working_dir},
+    )
+
+    if input_bytes is not None and process.stdin is not None:
+        process.stdin.write(input_bytes)
+        await process.stdin.drain()
+        process.stdin.close()
+
+    queue: asyncio.Queue[tuple[str, bytes | None]] = asyncio.Queue()
+
+    async def pump(reader: asyncio.StreamReader | None, name: str) -> None:
+        if reader is None:
+            await queue.put((name, None))
+            return
+        while True:
+            line = await reader.readline()
+            if not line:
+                break
+            await queue.put((name, line))
+        await queue.put((name, None))
+
+    stdout_task = asyncio.create_task(pump(process.stdout, "stdout"))
+    stderr_task = asyncio.create_task(pump(process.stderr, "stderr"))
+    finished = {"stdout": False, "stderr": False}
+    index = 1
+    json_mode = False
+    last_workspace_poll = time.monotonic()
+
+    try:
+        while not all(finished.values()):
+            try:
+                stream_name, line = await asyncio.wait_for(queue.get(), timeout=min(timeout, 1.0))
+            except TimeoutError:
+                if time.monotonic() - started_at >= timeout:
+                    process.kill()
+                    await process.wait()
+                    yield CliEventDelta(_event_id(provider, "error", "timeout", index), provider, "error", "failed", "timeout", f"command exceeded {timeout:.0f}s")
+                    yield f"[{provider} timeout: command exceeded {timeout:.0f}s]\n\n"
+                    return
+                if time.monotonic() - last_workspace_poll >= 1.0:
+                    workspace_events, _artifacts, progress_workspace_before = _workspace_change_events(
+                        root=working_dir,
+                        before=progress_workspace_before,
+                        provider=provider,
+                        start_index=index,
+                        status="running",
+                        include_artifacts=False,
+                    )
+                    for event in workspace_events:
+                        yield event
+                    last_workspace_poll = time.monotonic()
+                continue
+
+            if line is None:
+                finished[stream_name] = True
+                continue
+
+            text = _clean_cli_output(_decode_output(line))
+            if not text:
+                continue
+            outputs, index, json_mode = _cli_line_outputs(
+                text,
+                stream_name=stream_name,
+                provider=provider,
+                index=index,
+                json_mode=json_mode,
+            )
+            for output in outputs:
+                yield output
+
+        return_code = await process.wait()
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        raise
+    finally:
+        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+
+    workspace_events, workspace_artifacts, workspace_before = _workspace_change_events(
+        root=working_dir,
+        before=workspace_before,
+        provider=provider,
+        start_index=index,
+    )
+    for event in workspace_events:
+        yield event
+    artifact_fence = _artifact_fence_from_cli_files(workspace_artifacts)
+    if artifact_fence:
+        yield artifact_fence
+
+    final_status = "completed" if int(return_code or 0) == 0 else "failed"
+    yield CliEventDelta(
+        id=lifecycle_event_id,
+        provider=provider,
+        kind="task",
+        status=final_status,
+        title="finished",
+        detail=f"exit code {int(return_code or 0)}",
+        duration_ms=int((time.monotonic() - started_at) * 1000),
+        data={"cwd": working_dir},
+    )
+    if int(return_code or 0) != 0:
+        yield f"[{provider} exited with code {int(return_code or 0)}]\n\n"
+
+
+async def _stream_cli_threaded(
+    args: list[str],
+    *,
+    provider: str,
+    timeout: float,
+    input_bytes: bytes | None,
+    env: dict[str, str],
+    cwd: str | None = None,
+) -> AsyncIterator[Any]:
+    import subprocess
+    import threading
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, bytes | None]] = asyncio.Queue()
+    lifecycle_event_id = _event_id(provider, "task", "lifecycle", 0)
+    working_dir = cwd or str(AGENTHUB_ROOT)
+    started_at = time.monotonic()
+    workspace_before = _snapshot_workspace(working_dir)
+    progress_workspace_before = dict(workspace_before)
+
+    try:
+        process = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE if input_bytes is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            cwd=working_dir,
+        )
+    except FileNotFoundError:
+        yield CliEventDelta(_event_id(provider, "error", args[0], 0), provider, "error", "failed", args[0], f"command not found: {args[0]}")
+        yield f"[{provider} command not found: {args[0]}]\n\n"
+        return
+    except OSError as exc:
+        yield CliEventDelta(_event_id(provider, "error", args[0], 0), provider, "error", "failed", args[0], str(exc))
+        yield f"[{provider} command failed to start: {exc}]\n\n"
+        return
+
+    yield CliEventDelta(
+        lifecycle_event_id,
+        provider,
+        "task",
+        "running",
+        "started",
+        "CLI process started",
+        data={"cwd": working_dir},
+    )
+
+    def put(item: tuple[str, bytes | None]) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, item)
+
+    def pump(reader: Any, name: str) -> None:
+        try:
+            if reader is not None:
+                for line in iter(reader.readline, b""):
+                    put((name, line))
+        finally:
+            put((name, None))
+
+    stdout_thread = threading.Thread(target=pump, args=(process.stdout, "stdout"), daemon=True)
+    stderr_thread = threading.Thread(target=pump, args=(process.stderr, "stderr"), daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+
+    if input_bytes is not None and process.stdin is not None:
+        def write_stdin() -> None:
+            try:
+                process.stdin.write(input_bytes)
+                process.stdin.flush()
+            finally:
+                process.stdin.close()
+
+        threading.Thread(target=write_stdin, daemon=True).start()
+
+    finished = {"stdout": False, "stderr": False}
+    index = 1
+    json_mode = False
+    last_workspace_poll = time.monotonic()
+
+    while not all(finished.values()):
+        try:
+            stream_name, line = await asyncio.wait_for(queue.get(), timeout=min(timeout, 1.0))
+        except TimeoutError:
+            if time.monotonic() - started_at >= timeout:
+                process.kill()
+                await asyncio.to_thread(process.wait)
+                yield CliEventDelta(_event_id(provider, "error", "timeout", index), provider, "error", "failed", "timeout", f"command exceeded {timeout:.0f}s")
+                yield f"[{provider} timeout: command exceeded {timeout:.0f}s]\n\n"
+                return
+            if time.monotonic() - last_workspace_poll >= 1.0:
+                workspace_events, _artifacts, progress_workspace_before = _workspace_change_events(
+                    root=working_dir,
+                    before=progress_workspace_before,
+                    provider=provider,
+                    start_index=index,
+                    status="running",
+                    include_artifacts=False,
+                )
+                for event in workspace_events:
+                    yield event
+                last_workspace_poll = time.monotonic()
+            continue
+
+        if line is None:
+            finished[stream_name] = True
+            continue
+
+        text = _clean_cli_output(_decode_output(line))
+        if not text:
+            continue
+        outputs, index, json_mode = _cli_line_outputs(
+            text,
+            stream_name=stream_name,
+            provider=provider,
+            index=index,
+            json_mode=json_mode,
+        )
+        for output in outputs:
+            yield output
+
+    return_code = await asyncio.to_thread(process.wait)
+    workspace_events, workspace_artifacts, workspace_before = _workspace_change_events(
+        root=working_dir,
+        before=workspace_before,
+        provider=provider,
+        start_index=index,
+    )
+    for event in workspace_events:
+        yield event
+    artifact_fence = _artifact_fence_from_cli_files(workspace_artifacts)
+    if artifact_fence:
+        yield artifact_fence
+
+    final_status = "completed" if int(return_code or 0) == 0 else "failed"
+    yield CliEventDelta(
+        id=lifecycle_event_id,
+        provider=provider,
+        kind="task",
+        status=final_status,
+        title="finished",
+        detail=f"exit code {int(return_code or 0)}",
+        duration_ms=int((time.monotonic() - started_at) * 1000),
+        data={"cwd": working_dir},
+    )
+    if int(return_code or 0) != 0:
+        yield f"[{provider} exited with code {int(return_code or 0)}]\n\n"
 
 class MockAdapter(AgentAdapter):
     provider = "mock"
@@ -887,20 +1896,23 @@ class ClaudeCodeAdapter(AgentAdapter):
             return
 
         prompt = _history_to_prompt(messages, agent)
-        args = [command, "-p", prompt, "--output-format", "json", "--max-turns", CLAUDE_CODE_MAX_TURNS]
+        args = [
+            command,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--verbose",
+            "--max-turns",
+            CLAUDE_CODE_MAX_TURNS,
+        ]
         model = _agent_model(agent)
         if model:
             args.extend(["--model", model])
 
-        code, stdout, stderr = await _run_cli(args)
-        if code != 0:
-            yield f"[Claude Code 错误: {stderr or stdout or f'exit code {code}'}]\n\n"
-            return
-        try:
-            payload = json.loads(stdout)
-            yield str(payload.get("result") or payload.get("message") or stdout)
-        except json.JSONDecodeError:
-            yield stdout
+        async for item in _stream_cli(args, provider=self.provider, cwd=_resolve_cli_workdir(agent)):
+            yield item
 
     async def test(self, agent: Any) -> AdapterTestResult:
         command, source = _resolve_cli_command(self.provider, agent)
@@ -928,13 +1940,21 @@ class CodexCliAdapter(AgentAdapter):
             yield f"[Codex CLI 未安装] 未找到可执行命令。当前配置：{info['resolvedCommand'] or '未配置'}，请在联系人详情里填写命令路径，或设置 {info['envName']}。\n\n"
             return
 
-        prompt = _history_to_prompt(messages, agent)
-        args = [command, "exec", "--sandbox", CODEX_SANDBOX, "--skip-git-repo-check", "-"]
-        code, stdout, stderr = await _run_cli(args, input_text=prompt)
-        if code != 0:
-            yield f"[Codex CLI 错误: {stderr or stdout or f'exit code {code}'}]\n\n"
-            return
-        yield stdout
+        workdir = _resolve_cli_workdir(agent)
+        prompt = _cli_execution_prompt(messages, agent, self.provider, workdir)
+        args = [
+            command,
+            "exec",
+            "--json",
+            "--sandbox",
+            CODEX_SANDBOX,
+            "--skip-git-repo-check",
+            "-C",
+            workdir,
+            "-",
+        ]
+        async for item in _stream_cli(args, provider=self.provider, input_text=prompt, cwd=workdir):
+            yield item
 
     async def test(self, agent: Any) -> AdapterTestResult:
         command, source = _resolve_cli_command(self.provider, agent)
@@ -964,20 +1984,13 @@ class GeminiCliAdapter(AgentAdapter):
                 return
 
             prompt = _history_to_prompt(messages, agent)
-            args = [command, "-p", prompt]
+            args = [command, "-p", prompt, "--output-format", "json"]
             model = _agent_model(agent)
             if model:
                 args.extend(["--model", model])
 
-            code, stdout, stderr = await _run_cli(args)
-            if code != 0:
-                yield f"[Gemini CLI 错误: {stderr or stdout or f'exit code {code}'}]\n\n"
-                return
-            try:
-                payload = json.loads(stdout)
-                yield str(payload.get("result") or payload.get("message") or stdout)
-            except json.JSONDecodeError:
-                yield stdout
+            async for item in _stream_cli(args, provider=self.provider, cwd=_resolve_cli_workdir(agent)):
+                yield item
         except Exception as exc:
             import traceback
             traceback.print_exc()

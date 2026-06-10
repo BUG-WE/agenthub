@@ -45,6 +45,7 @@ def test_default_registry_exposes_v1_tools():
 
     assert "artifact.read" in names
     assert "artifact.write" in names
+    assert "artifact.edit" in names
     assert "code.diff_analyze" in names
     assert "code.diff_apply_to_artifact" in names
     assert "webpage.generate_or_repair_html" in names
@@ -516,6 +517,113 @@ def test_diff_apply_keeps_malformed_unified_diff_as_invalid():
         assert result.ok is False
         assert result.error == "invalid diff"
         assert result.artifact is None
+
+    _run(run())
+
+
+def _edit_target_message():
+    return ChatMessage(
+        id=61,
+        session_id=1,
+        sender="BugWe",
+        avatar="B",
+        content="登录页",
+        is_user=False,
+        artifact={
+            "id": "artifact-1",
+            "type": "html",
+            "title": "Login",
+            "filename": "index.html",
+            "language": "html",
+            "code": "<!doctype html>\n<html>\n<body>\n<h1>登录</h1>\n<p>color: #333;</p>\n<p>color: #333;</p>\n</body>\n</html>",
+        },
+    )
+
+
+def test_artifact_edit_applies_unique_replacement():
+    async def run():
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(session_id=1, message_id=99, agent="BugWe", db_session=_ArtifactDb([_edit_target_message()])),
+            ToolInvocation(
+                id="t1",
+                name="artifact.edit",
+                arguments={"artifact_id": "artifact-1", "old_string": "<h1>登录</h1>", "new_string": "<h1>欢迎回来</h1>"},
+            ),
+        )
+
+        assert result.ok is True
+        assert result.data["replacements"] == 1
+        assert result.artifact["filename"] == "index.html"
+        assert result.artifact["changeType"] == "modified"
+        assert "欢迎回来" in result.artifact["code"]
+        assert result.artifact["additions"] == 1
+        assert result.artifact["deletions"] == 1
+        assert result.deployment is not None
+
+    _run(run())
+
+
+def test_artifact_edit_rejects_ambiguous_match_without_replace_all():
+    async def run():
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(session_id=1, message_id=99, agent="BugWe", db_session=_ArtifactDb([_edit_target_message()])),
+            ToolInvocation(
+                id="t1",
+                name="artifact.edit",
+                arguments={"artifact_id": "artifact-1", "old_string": "color: #333;", "new_string": "color: #e0e0e0;"},
+            ),
+        )
+
+        assert result.ok is False
+        assert result.error == "old_string not unique"
+        assert result.artifact is None
+
+    _run(run())
+
+
+def test_artifact_edit_replace_all_and_multi_edits():
+    async def run():
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(session_id=1, message_id=99, agent="BugWe", db_session=_ArtifactDb([_edit_target_message()])),
+            ToolInvocation(
+                id="t1",
+                name="artifact.edit",
+                arguments={
+                    "artifact_id": "artifact-1",
+                    "edits": [
+                        {"old_string": "color: #333;", "new_string": "color: #e0e0e0;", "replace_all": True},
+                        {"old_string": "<h1>登录</h1>", "new_string": "<h1>夜间登录</h1>"},
+                    ],
+                },
+            ),
+        )
+
+        assert result.ok is True
+        assert result.data["replacements"] == 3
+        assert result.artifact["code"].count("color: #e0e0e0;") == 2
+        assert "夜间登录" in result.artifact["code"]
+
+    _run(run())
+
+
+def test_artifact_edit_reports_missing_old_string():
+    async def run():
+        registry = build_default_registry()
+        result = await registry.call(
+            ToolContext(session_id=1, message_id=99, agent="BugWe", db_session=_ArtifactDb([_edit_target_message()])),
+            ToolInvocation(
+                id="t1",
+                name="artifact.edit",
+                arguments={"artifact_id": "artifact-1", "old_string": "不存在的文本", "new_string": "x"},
+            ),
+        )
+
+        assert result.ok is False
+        assert result.error == "old_string not found"
+        assert result.data["failedEditIndex"] == 0
 
     _run(run())
 

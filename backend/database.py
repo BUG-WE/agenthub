@@ -45,6 +45,8 @@ async def init_db() -> None:
                 await conn.execute(text("ALTER TABLE custom_agents ADD COLUMN tags JSON NOT NULL DEFAULT '[]'"))
             if custom_columns and "command_path" not in custom_columns:
                 await conn.execute(text("ALTER TABLE custom_agents ADD COLUMN command_path VARCHAR(500) NOT NULL DEFAULT ''"))
+            if custom_columns and "working_dir" not in custom_columns:
+                await conn.execute(text("ALTER TABLE custom_agents ADD COLUMN working_dir VARCHAR(1000) NOT NULL DEFAULT ''"))
             if custom_columns and "tool_names" not in custom_columns:
                 await conn.execute(text("ALTER TABLE custom_agents ADD COLUMN tool_names JSON"))
             existing_settings = await conn.execute(text("PRAGMA table_info(app_settings)"))

@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters.openai_adapter import describe_cli_provider, test_agent_connection as run_agent_connection_test
 from ..adapters.openai_adapter import test_agent_connection_config
-from ..agents.registry import AgentMeta, agent_meta_from_custom, list_agents
+from ..agents.registry import (
+    LEGACY_V1_FULL_TOOLSET,
+    AgentMeta,
+    agent_meta_from_custom,
+    default_agenthub_tools_for_provider,
+    list_agents,
+)
 from ..database import get_db_session
 from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent
 from ..services.tools import build_default_registry
@@ -58,10 +64,42 @@ def _clean_tool_names(tool_names: list[str] | None) -> list[str] | None:
     return cleaned
 
 
+def _normalize_saved_tool_names(provider: str, cleaned: list[str] | None) -> list[str] | None:
+    """Store a full selection as None ("all tools") so tools registered later
+    are included automatically. CLI providers keep explicit lists because for
+    them None means the restricted provider defaults, not "all"."""
+    if cleaned is None:
+        return None
+    if default_agenthub_tools_for_provider(provider) is not None:
+        return cleaned
+    if set(cleaned) >= set(build_default_registry().tool_names()):
+        return None
+    return cleaned
+
+
+def _initial_tool_names_for_agent(provider: str, tool_names: list[str] | None) -> list[str] | None:
+    if tool_names is not None:
+        return _normalize_saved_tool_names(provider, _clean_tool_names(tool_names))
+    default_names = default_agenthub_tools_for_provider(provider)
+    return _clean_tool_names(default_names) if default_names is not None else None
+
+
 async def _load_agent_overrides(db_session: AsyncSession) -> dict[str, dict[str, Any]]:
     setting = await db_session.get(AppSetting, AGENT_OVERRIDES_KEY)
     value = dict(getattr(setting, "value", None) or {})
-    return {str(key): dict(item or {}) for key, item in value.items()}
+    overrides = {str(key): dict(item or {}) for key, item in value.items()}
+    builtin_providers = {item.name: item.provider for item in list_agents(enabled_only=False)}
+    for name, override in overrides.items():
+        tool_names = override.get("tool_names")
+        if (
+            isinstance(tool_names, list)
+            and set(tool_names) >= LEGACY_V1_FULL_TOOLSET
+            and default_agenthub_tools_for_provider(builtin_providers.get(name, "")) is None
+        ):
+            # Pre-artifact.edit "select all" snapshot: restore the original
+            # "all tools" intent so newer tools are not silently excluded.
+            override["tool_names"] = None
+    return overrides
 
 
 async def _save_agent_overrides(db_session: AsyncSession, overrides: dict[str, dict[str, Any]]) -> None:
@@ -88,11 +126,17 @@ def _apply_agent_override(agent: AgentMeta, override: dict[str, Any] | None) -> 
         updates["model"] = str(override.get("model") or "")
     if "command_path" in override:
         updates["command_path"] = str(override.get("command_path") or "")
+    if "working_dir" in override:
+        updates["working_dir"] = str(override.get("working_dir") or "")
     if "system_prompt" in override:
         updates["system_prompt"] = str(override.get("system_prompt") or "")
     if "tool_names" in override:
         value = override.get("tool_names")
-        updates["tool_names"] = list(value or []) if value is not None else None
+        updates["tool_names"] = (
+            list(value or [])
+            if value is not None
+            else default_agenthub_tools_for_provider(agent.provider)
+        )
     return replace(agent, **updates)
 
 
@@ -322,8 +366,9 @@ async def create_agent(
         api_key=data.api_key.strip(),
         model=data.model.strip(),
         command_path=data.command_path.strip(),
+        working_dir=data.working_dir.strip(),
         system_prompt=data.system_prompt.strip(),
-        tool_names=_clean_tool_names(data.tool_names),
+        tool_names=_initial_tool_names_for_agent(data.provider, data.tool_names),
         enabled=True,
         group_chain=False,
     )
@@ -357,16 +402,19 @@ async def update_agent(
             override["model"] = data.model.strip()
         if data.command_path is not None:
             override["command_path"] = data.command_path.strip()
+        if data.working_dir is not None:
+            override["working_dir"] = data.working_dir.strip()
         if data.system_prompt is not None:
             override["system_prompt"] = data.system_prompt.strip()
         if "tool_names" in data.model_fields_set:
-            override["tool_names"] = _clean_tool_names(data.tool_names)
+            override["tool_names"] = _normalize_saved_tool_names(builtin.provider, _clean_tool_names(data.tool_names))
         override["hidden"] = False
         overrides[agent_name] = override
         await _save_agent_overrides(db_session, overrides)
         return serialize_agent(_apply_agent_override(builtin, override))
 
     previous_name = agent.name
+    previous_provider = agent.provider
     if data.name is not None:
         name = data.name.strip()
         if name in {item.name for item in list_agents(enabled_only=False)}:
@@ -392,10 +440,14 @@ async def update_agent(
         agent.model = data.model.strip()
     if data.command_path is not None:
         agent.command_path = data.command_path.strip()
+    if data.working_dir is not None:
+        agent.working_dir = data.working_dir.strip()
     if data.system_prompt is not None:
         agent.system_prompt = data.system_prompt.strip()
     if "tool_names" in data.model_fields_set:
-        agent.tool_names = _clean_tool_names(data.tool_names)
+        agent.tool_names = _normalize_saved_tool_names(agent.provider, _clean_tool_names(data.tool_names))
+    elif data.provider is not None and data.provider != previous_provider:
+        agent.tool_names = _initial_tool_names_for_agent(agent.provider, None)
 
     if previous_name != agent.name:
         session_result = await db_session.execute(select(ChatSession))

@@ -533,6 +533,7 @@ def _agent_with_system_prompt(agent: Any, system_prompt: str) -> Any:
         "api_base": getattr(agent, "api_base", ""),
         "api_key": getattr(agent, "api_key", ""),
         "command_path": getattr(agent, "command_path", ""),
+        "working_dir": getattr(agent, "working_dir", ""),
         "custom": getattr(agent, "custom", False),
     }
 
@@ -557,6 +558,7 @@ def _agent_with_guided_json(agent: Any, schema: dict[str, Any]) -> Any:
         "api_base": getattr(agent, "api_base", ""),
         "api_key": getattr(agent, "api_key", ""),
         "command_path": getattr(agent, "command_path", ""),
+        "working_dir": getattr(agent, "working_dir", ""),
         "custom": getattr(agent, "custom", False),
         "guided_json": schema,
     }

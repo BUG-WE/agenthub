@@ -6,16 +6,23 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..adapters.openai_adapter import ToolCallDelta
+from ..adapters.openai_adapter import CliEventDelta, ToolCallDelta
 from ..adapters.openai_adapter import call_llm_stream, call_llm_stream_for_agent
-from ..agents.registry import LEGACY_ORCHESTRATOR_SYSTEM_PROMPT, agent_meta_from_custom, get_agent, list_group_agents
+from ..agents.registry import (
+    LEGACY_ORCHESTRATOR_SYSTEM_PROMPT,
+    LEGACY_V1_FULL_TOOLSET,
+    agent_meta_from_custom,
+    default_agenthub_tools_for_provider,
+    get_agent,
+    list_group_agents,
+)
 from ..database import AsyncSessionLocal
 from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent, ToolCall
 from ..schemas import avatar_for_sender, serialize_message
@@ -74,8 +81,41 @@ _STREAM_DB_CHECKPOINT_SECONDS = 0.4
 _STREAM_DB_CHECKPOINT_CHARS = 512
 _TOOL_MAX_ROUNDS = 3
 _TOOL_MAX_CALLS_PER_MESSAGE = 6
+_ARTIFACT_PROTOCOL_MAX_RETRIES = 2
+_ARTIFACT_CONTEXT_MARKER = "[AgentHub artifact context]"
 _OPENAI_COMPAT_NATIVE_TOOLS = os.getenv("AGENTHUB_ENABLE_OPENAI_COMPAT_TOOLS", "false").lower() in ("1", "true", "yes")
 _TOOL_FENCE_RE = re.compile(r"```agenthub-tool-call\s*\n(?P<body>.*?)```", re.DOTALL | re.IGNORECASE)
+_TOOL_BRACKET_RE = re.compile(
+    r"\[\s*agenthub-tool-call\s*\](?P<body>.*?)\[\s*/\s*agenthub-tool-call\s*\]",
+    re.DOTALL | re.IGNORECASE,
+)
+_ARTIFACT_EDIT_INTENT_RE = re.compile(
+    r"(modify|update|change|edit|fix|repair|optimi[sz]e|faster|slower|speed|color|"
+    r"\u4fee\u6539|\u8c03\u6574|\u66f4\u65b0|\u4f18\u5316|\u4fee\u590d|"
+    r"\u63d0\u9ad8|\u964d\u4f4e|\u52a0\u5feb|\u53d8\u66f4|\u6362|\u6539|"
+    r"\u5220\u9664|\u589e\u52a0|\u901f\u5ea6|\u989c\u8272)",
+    re.IGNORECASE,
+)
+_NEW_ARTIFACT_REQUEST_RE = re.compile(
+    r"(new file|separate version|another|from scratch|"
+    r"\u65b0\u5efa|\u53e6\u5b58|\u65b0\u7248\u672c|\u53e6\u4e00\u4e2a|"
+    r"\u518d\u505a\u4e00\u4e2a|\u72ec\u7acb)",
+    re.IGNORECASE,
+)
+_ARTIFACT_PROMISE_RE = re.compile(
+    r"((?:below|here)\s+is.{0,60}(?:complete|full|updated).{0,40}(?:code|html|file)|"
+    r"(?:complete|full|updated).{0,40}(?:code|html|file)\s*[:：]?\s*$|"
+    r"(?:\u4ee5\u4e0b|\u4e0b\u9762)\u662f.{0,80}(?:\u5b8c\u6574|\u5168\u90e8).{0,40}(?:\u4ee3\u7801|html|HTML|\u6587\u4ef6)|"
+    r"(?:\u66f4\u65b0\u540e|\u4fee\u6539\u540e).{0,60}(?:\u5b8c\u6574|\u5168\u90e8).{0,40}(?:\u4ee3\u7801|html|HTML|\u6587\u4ef6)|"
+    r"(?:\u5b8c\u6574|\u5168\u90e8).{0,40}(?:\u4ee3\u7801|html|HTML|\u6587\u4ef6)\s*[:：]\s*$)",
+    re.IGNORECASE,
+)
+_ARTIFACT_PROTOCOL_FAILED_ERROR = "\u4ea7\u7269\u8f93\u51fa\u7f3a\u5931\u6216\u88ab\u622a\u65ad"
+_ARTIFACT_PROTOCOL_FAILED_MESSAGE = (
+    "\u751f\u6210\u88ab\u622a\u65ad\u6216\u672a\u6309\u4ea7\u7269\u534f\u8bae\u8f93\u51fa\uff0c"
+    "\u672a\u751f\u6210\u53ef\u9884\u89c8\u4ea7\u7269\u3002\u8bf7\u91cd\u8bd5\uff0c"
+    "\u6216\u8ba9\u6211\u7ee7\u7eed\u751f\u6210\u5b8c\u6574\u4ee3\u7801\u3002"
+)
 _PROVIDER_ERROR_MARKERS = (
     " API 错误:",
     " API 閿欒:",
@@ -89,6 +129,9 @@ _PROVIDER_ERROR_MARKERS = (
     "鏈厤缃",
     "BadRequestError",
     "Error code:",
+    "timeout:",
+    "command exceeded",
+    "exited with code",
 )
 _TOOL_SYSTEM_PROMPT_TEMPLATE = """AgentHub tool protocol.
 
@@ -113,13 +156,52 @@ Use tools only for session-scoped code, webpage, document, presentation, diff, a
 V1 tools cannot access local repository files, shell, network, or destructive operations.
 For creating or replacing an artifact, use artifact.write exactly. Do not use artifact.create.
 When reading or modifying an existing artifact, prefer its exact artifact_id from prior tool results or artifact context. Use filename only as a human-readable fallback.
-Use code.diff_apply_to_artifact only when the user supplied a real unified diff (`---`, `+++`, `@@`) and there is an existing base artifact or base_text to patch. Do not use it to create a new file.
+For follow-up edits via artifact.write, use the exact existing filename from artifact context; do not invent versioned filenames like `*_v2.html`, `new_*.html`, or `updated_*.html` unless the user explicitly asks for a new file or separate version.
+Follow-up edits to an existing artifact must produce an updated artifact, not only a changelog or instructions to copy/save/open code.
+If artifact context is truncated and has read_hint, you MUST call artifact.read first, stop after the tool-call block, wait for the tool result, then call artifact.write with the complete updated artifact.
+Never copy, quote, summarize, or display `[AgentHub artifact context]` or its JSON in the user-facing reply.
+{edit_strategy_lines}
+User-facing replies should describe the result, not implementation mechanics. Do not mention internal tool names, patch failures, diff fallback, retries, or "failed diff" unless the user explicitly asks for debugging details.
+If the requested change is already present, do not simply refuse with "already exists" or "no modification needed"; state that it is already present and offer a concrete incremental option such as changing placement, styling, copy, behavior, or adding a second entry point.
+When you mention a filename in prose (for example "save as ..."), it must match the artifact `filename` exactly.
 After a tool result is returned, continue with a concise user-facing answer and reference any generated artifact."""
+
+
+def _edit_strategy_lines(tool_names: list[str]) -> str:
+    enabled = set(tool_names)
+    lines: list[str] = []
+    if "artifact.edit" in enabled:
+        line = (
+            "For targeted follow-up edits to an existing artifact, prefer artifact.edit with exact "
+            "`old_string`/`new_string` replacements copied verbatim from the artifact content "
+            "(use the `edits` array for several spots at once). It never suffers line-number drift."
+        )
+        if "code.diff_apply_to_artifact" in enabled:
+            line += " Use code.diff_apply_to_artifact only when you already have a unified diff."
+        if "artifact.write" in enabled:
+            line += " Use artifact.write for first creation or large rewrites."
+        lines.append(line)
+    elif "code.diff_apply_to_artifact" in enabled:
+        line = (
+            "For small follow-up edits to an existing artifact, prefer code.diff_apply_to_artifact with a "
+            "unified diff (`---`, `+++`, `@@`) over rewriting the whole file."
+        )
+        if "artifact.write" in enabled:
+            line += " Use artifact.write for first creation, large rewrites, or when a safe patch cannot be formed."
+        lines.append(line)
+    if "artifact.write" in enabled:
+        lines.append(
+            "When the user asks for an additional page or file (for example a linked secondary page), create it "
+            "with artifact.write under a new filename while keeping the existing artifact unchanged; do not cram "
+            "multiple pages into one file."
+        )
+    return "\n".join(lines)
 
 
 def _tool_system_prompt(tool_names: list[str]) -> str:
     tool_lines = "\n".join(f"- {name}" for name in tool_names) if tool_names else "- none"
-    return _TOOL_SYSTEM_PROMPT_TEMPLATE.replace("{available_tool_lines}", tool_lines)
+    prompt = _TOOL_SYSTEM_PROMPT_TEMPLATE.replace("{available_tool_lines}", tool_lines)
+    return prompt.replace("{edit_strategy_lines}", _edit_strategy_lines(tool_names))
 _SIMPLE_GREETING_RE = re.compile(
     r"^\s*(\u4f60\u597d|\u60a8\u597d|\u55e8|\u54c8\u55bd|\u54c8\u5570|\u65e9\u4e0a\u597d|\u4e0b\u5348\u597d|\u665a\u4e0a\u597d|\u5728\u5417|hi|hello|hey|yo)[\s,\u3002\uff0c.!?\uff01\uff1f~\uff5e]*$",
     re.IGNORECASE,
@@ -162,6 +244,8 @@ def _apply_agent_override(agent: Any, override: dict[str, Any] | None) -> Any:
         updates["model"] = str(override.get("model") or "")
     if "command_path" in override:
         updates["command_path"] = str(override.get("command_path") or "")
+    if "working_dir" in override:
+        updates["working_dir"] = str(override.get("working_dir") or "")
     if "system_prompt" in override:
         updates["system_prompt"] = str(override.get("system_prompt") or "")
     if "tool_names" in override:
@@ -219,6 +303,7 @@ def _agent_with_guided_json(agent: Any, schema: dict[str, Any]) -> Any:
         "api_base": getattr(agent, "api_base", ""),
         "api_key": getattr(agent, "api_key", ""),
         "command_path": getattr(agent, "command_path", ""),
+        "working_dir": getattr(agent, "working_dir", ""),
         "custom": getattr(agent, "custom", False),
         "guided_json": schema,
     }
@@ -250,6 +335,7 @@ def _agent_with_system_prompt(agent: Any, system_prompt: str) -> Any:
         "api_base": getattr(agent, "api_base", ""),
         "api_key": getattr(agent, "api_key", ""),
         "command_path": getattr(agent, "command_path", ""),
+        "working_dir": getattr(agent, "working_dir", ""),
         "custom": getattr(agent, "custom", False),
     }
 
@@ -640,6 +726,69 @@ def _artifact_body(artifact: dict[str, Any]) -> str:
     return ""
 
 
+def _is_valid_artifact_item(artifact: Any) -> bool:
+    if not isinstance(artifact, dict):
+        return False
+    artifact_type = str(artifact.get("type") or "").strip().lower()
+    if artifact_type not in {"code", "diff", "html", "file"}:
+        return False
+    if str(artifact.get("encoding") or "").strip().lower() == "base64":
+        return bool(artifact.get("code") or artifact.get("content") or artifact.get("data") or artifact.get("preview"))
+    body = _artifact_body(artifact)
+    if body.strip():
+        return True
+    if artifact_type == "file":
+        return bool(artifact.get("preview") or artifact.get("mimeType") or artifact.get("mime_type"))
+    return False
+
+
+def _sanitize_artifact(artifact: Any) -> dict[str, Any] | None:
+    if not isinstance(artifact, dict):
+        return None
+    if str(artifact.get("type") or "").strip().lower() == "collection":
+        items = [_sanitize_artifact(item) for item in list(artifact.get("items") or [])]
+        valid_items = [item for item in items if item is not None]
+        if not valid_items:
+            return None
+        if len(valid_items) == 1:
+            return valid_items[0]
+        sanitized = dict(artifact)
+        sanitized["type"] = "collection"
+        sanitized["items"] = valid_items
+        sanitized["title"] = sanitized.get("title") or f"{len(valid_items)} artifacts"
+        return sanitized
+    return artifact if _is_valid_artifact_item(artifact) else None
+
+
+def _sanitize_deployment(deployment: Any, artifact: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    if not isinstance(deployment, dict):
+        return None
+    sanitized = {
+        key: deployment.get(key)
+        for key in ("url", "status", "artifactId", "artifactTitle", "inline")
+        if deployment.get(key) is not None
+    }
+    deployment_artifact = _sanitize_artifact(deployment.get("artifact"))
+    if artifact is not None:
+        sanitized["artifact"] = artifact
+    elif deployment_artifact is not None:
+        sanitized["artifact"] = deployment_artifact
+    return sanitized or None
+
+
+def _has_artifact_output(parsed: Any) -> bool:
+    if parsed is None:
+        return False
+    if _sanitize_artifact(getattr(parsed, "artifact", None)) is not None:
+        return True
+    deployment = _sanitize_deployment(getattr(parsed, "deployment", None))
+    return deployment is not None and isinstance(deployment.get("artifact"), dict)
+
+
+def _promises_artifact_output(content: str) -> bool:
+    return bool(_ARTIFACT_PROMISE_RE.search(str(content or "").strip()))
+
+
 def _line_delta_stats(before: str, after: str) -> dict[str, int]:
     before_lines = (before or "").splitlines()
     after_lines = (after or "").splitlines()
@@ -654,6 +803,31 @@ def _line_delta_stats(before: str, after: str) -> dict[str, int]:
             deletions += old_end - old_start
             additions += new_end - new_start
     return {"additions": additions, "deletions": deletions}
+
+
+def _scan_balanced_json_object(text: str, start: int) -> int:
+    depth = 0
+    in_string = False
+    escape = False
+    for index in range(start, len(text)):
+        ch = text[index]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return -1
 
 
 def _can_delta_artifact(artifact: dict[str, Any] | None) -> bool:
@@ -680,6 +854,31 @@ def _sync_deployment_artifact(deployment: dict[str, Any] | None, artifact: dict[
         if current_filename and _artifact_filename_key(item.get("filename")) == current_filename:
             deployment["artifact"] = item
             return
+
+
+@dataclass(slots=True)
+class _ArtifactOperationState:
+    has_artifact: bool = False
+    operation: str = "none"
+    same_artifact_required: bool = False
+    requires_read: bool = False
+    artifact_id: str = ""
+    filename: str = ""
+    artifact_type: str = ""
+    title: str = ""
+
+
+@dataclass(slots=True)
+class _AgentLoopState:
+    prompt_messages: list[dict[str, Any]]
+    agent_meta: Any | None
+    allowed_tool_names: list[str]
+    artifact_state: _ArtifactOperationState
+    tool_context: ToolContext
+    round_no: int = 0
+    protocol_retry_count: int = 0
+    final_raw_buffer: str = ""
+    artifact_delta_cache: dict[str, dict[str, Any] | None] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -785,6 +984,7 @@ class AgentDispatcher:
             return
         artifact_type = str(task_status.get("artifactType") or artifact_hint.get("type") or "").lower()
         if artifact_type == "diff":
+            task_status["showStats"] = True
             return
         filename = task_status.get("filename") or artifact_hint.get("filename")
         filename_key = _artifact_filename_key(filename)
@@ -802,12 +1002,7 @@ class AgentDispatcher:
             return
 
         task_status["action"] = "正在修改"
-        body = artifact_hint.get("body")
-        if body is None or not str(body).strip():
-            return
-        base_body = _artifact_body(base_artifact)
-        if base_body.strip():
-            task_status.update(_line_delta_stats(base_body, str(body)))
+        task_status["showStats"] = False
 
     async def handle_message(self, session_id: int, content: str, db_session: AsyncSession) -> None:
         session = await self._get_session(db_session, session_id)
@@ -1222,9 +1417,11 @@ class AgentDispatcher:
         state = _StreamState()
         agent_meta = agent_override or await self._resolve_agent(db_session, model_name)
         allowed_tool_names = self._enabled_tool_names_for_agent(agent_meta)
+        artifact_state = self._artifact_operation_state(prompt_messages, user_content)
         if not self._agent_has_guided_json(agent_meta):
             if allowed_tool_names:
                 prompt_messages = self._with_tool_prompt(prompt_messages, allowed_tool_names)
+            prompt_messages = self._with_artifact_operation_prompt(prompt_messages, artifact_state, allowed_tool_names)
             agent_meta = (
                 self._agent_with_tools(agent_meta, allowed_tool_names)
                 if allowed_tool_names and self._supports_native_tools(agent_meta)
@@ -1257,9 +1454,20 @@ class AgentDispatcher:
             model_capabilities=infer_model_capabilities(agent_meta, agent_name=model_name).to_dict(),
             allowed_tool_names=set(allowed_tool_names),
         )
-        round_no = 0
-        final_raw_buffer = ""
-        artifact_delta_cache: dict[str, dict[str, Any] | None] = {}
+        loop_state = _AgentLoopState(
+            prompt_messages=prompt_messages,
+            agent_meta=agent_meta,
+            allowed_tool_names=allowed_tool_names,
+            artifact_state=artifact_state,
+            tool_context=tool_context,
+        )
+        await self._preflight_artifact_context_for_loop(
+            session=session,
+            db_session=db_session,
+            message=message,
+            loop_state=loop_state,
+            executor=executor,
+        )
 
         # Accumulate raw text (including any <think>…</think> tags) and split
         # it on every chunk so the broadcast only carries the user-visible part
@@ -1271,20 +1479,28 @@ class AgentDispatcher:
         # briefly flash in the main bubble before snapping into the panel
         # when </think> finally arrives. We decide once on the early prefix.
         while True:
-            round_no += 1
+            loop_state.round_no += 1
             raw_buffer = ""
             implicit_mode: bool | None = None
             native_tool_calls: list[ToolInvocation] = []
             stream = (
-                call_llm_stream_for_agent(prompt_messages, agent_meta)
-                if agent_meta is not None
-                else call_llm_stream(prompt_messages, model_name)
+                call_llm_stream_for_agent(loop_state.prompt_messages, loop_state.agent_meta)
+                if loop_state.agent_meta is not None
+                else call_llm_stream(loop_state.prompt_messages, model_name)
             )
             last_checkpoint_at = asyncio.get_running_loop().time()
             last_checkpoint_chars = 0
             async for chunk in stream:
                 if self._is_tool_call_event(chunk):
                     native_tool_calls.extend(self._tool_invocations_from_event(chunk, model_name, task_id))
+                    continue
+                if self._is_cli_event(chunk):
+                    cli_error = self._cli_event_failure_message(chunk)
+                    if cli_error:
+                        setattr(message, "_cli_failed", cli_error)
+                    await self._append_cli_event_meta(message, chunk)
+                    await self._broadcast_cli_event(session.id, message, chunk)
+                    await self._broadcast_message(db_session, session.id, message)
                     continue
 
                 raw_buffer += str(chunk)
@@ -1308,7 +1524,7 @@ class AgentDispatcher:
                         message.id,
                         message.task_status,
                         streamed.artifact_hint,
-                        artifact_delta_cache,
+                        loop_state.artifact_delta_cache,
                     )
                     message.reasoning = reasoning or None
 
@@ -1325,11 +1541,37 @@ class AgentDispatcher:
                     last_checkpoint_at = now
                     last_checkpoint_chars = streamed_chars
 
-            final_raw_buffer = raw_buffer
+            loop_state.final_raw_buffer = raw_buffer
             tool_calls = native_tool_calls or self._extract_tool_call_fences(raw_buffer, model_name, task_id)
             if not tool_calls:
+                retry_prompt = self._artifact_protocol_retry_prompt(
+                    artifact_state=loop_state.artifact_state,
+                    raw_buffer=raw_buffer,
+                    allowed_tool_names=loop_state.allowed_tool_names,
+                )
+                if retry_prompt and loop_state.protocol_retry_count < _ARTIFACT_PROTOCOL_MAX_RETRIES:
+                    loop_state.protocol_retry_count += 1
+                    invalid_visible = self._strip_tool_call_fences(raw_buffer) or "(protocol violation)"
+                    raw_buffer = ""
+                    loop_state.final_raw_buffer = ""
+                    message.content = ""
+                    message.reasoning = None
+                    message.task_status = {
+                        "kind": "agent_progress",
+                        "steps": [{"name": "正在按产物协议重新生成", "status": "processing"}],
+                    }
+                    await self._broadcast_message(db_session, session.id, message)
+                    loop_state.prompt_messages = [
+                        *loop_state.prompt_messages,
+                        {"role": "assistant", "content": _trim_prompt_text(invalid_visible, 1200), "sender": model_name},
+                        {"role": "system", "content": retry_prompt, "sender": "AgentHub"},
+                    ]
+                    continue
+                if retry_prompt:
+                    setattr(message, "_artifact_protocol_failed", _ARTIFACT_PROTOCOL_FAILED_ERROR)
+            if not tool_calls:
                 break
-            if round_no >= _TOOL_MAX_ROUNDS:
+            if loop_state.round_no >= _TOOL_MAX_ROUNDS:
                 await self._append_tool_meta(message, {"status": "failed", "error": "tool round limit reached"})
                 setattr(message, "_tool_failed", "tool round limit reached")
                 break
@@ -1337,31 +1579,39 @@ class AgentDispatcher:
                 session=session,
                 db_session=db_session,
                 message=message,
-                prompt_messages=prompt_messages,
+                prompt_messages=loop_state.prompt_messages,
                 assistant_raw=raw_buffer,
                 tool_calls=tool_calls,
                 executor=executor,
-                context=tool_context,
+                context=loop_state.tool_context,
             )
-            prompt_messages = tool_round.messages
+            loop_state.prompt_messages = tool_round.messages
             if tool_round.failed:
                 setattr(message, "_tool_failed", tool_round.error or "tool call failed")
             elif hasattr(message, "_tool_failed"):
                 delattr(message, "_tool_failed")
             await self._checkpoint_message(db_session, message)
             if tool_round.stop_after_tools:
-                final_raw_buffer = self._strip_tool_call_fences(raw_buffer)
+                loop_state.final_raw_buffer = self._strip_tool_call_fences(raw_buffer)
                 break
 
-        parsed = parse_agent_output(self._strip_tool_call_fences(final_raw_buffer))
+        parsed = parse_agent_output(self._strip_tool_call_fences(loop_state.final_raw_buffer))
         reply_error = self._provider_error_from_text(parsed.content)
         tool_error = str(getattr(message, "_tool_failed", "") or "") or None
-        final_error = reply_error or tool_error
-        message.content = parsed.content
-        message.task_status = self._failure_task_status(final_error) if final_error else None
+        cli_error = str(getattr(message, "_cli_failed", "") or "") or None
+        protocol_error = str(getattr(message, "_artifact_protocol_failed", "") or "") or None
         tool_artifact, tool_deployment = self._latest_tool_outputs(message)
-        final_artifact = tool_artifact or parsed.artifact
-        final_deployment = tool_deployment or parsed.deployment
+        final_artifact = None if protocol_error else _sanitize_artifact(tool_artifact or parsed.artifact)
+        final_deployment = None if protocol_error else _sanitize_deployment(tool_deployment or parsed.deployment, final_artifact)
+        if tool_error and (final_artifact or final_deployment):
+            # The agent recovered from a mid-loop tool failure (e.g. a patch
+            # conflict followed by a full regeneration) and still delivered an
+            # artifact; the failed step stays visible in the tool timeline but
+            # must not mark the whole message as failed.
+            tool_error = None
+        final_error = reply_error or tool_error or cli_error or protocol_error
+        message.content = _ARTIFACT_PROTOCOL_FAILED_MESSAGE if protocol_error else parsed.content
+        message.task_status = self._failure_task_status(final_error) if final_error else None
         if final_artifact:
             await self._apply_existing_artifact_delta(db_session, session.id, message.id, final_artifact)
             _sync_deployment_artifact(final_deployment, final_artifact)
@@ -1416,6 +1666,323 @@ class AgentDispatcher:
         tool_message = {"role": "system", "content": _tool_system_prompt(tool_names), "sender": "AgentHub"}
         return [*messages[:insert_at], tool_message, *messages[insert_at:]]
 
+    def _with_artifact_operation_prompt(
+        self,
+        messages: list[dict[str, Any]],
+        artifact_state: _ArtifactOperationState,
+        allowed_tool_names: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if artifact_state.operation != "update" or not artifact_state.same_artifact_required:
+            return messages
+        if any(
+            message.get("sender") == "AgentHub"
+            and "Current request is a follow-up edit to an existing AgentHub artifact" in str(message.get("content") or "")
+            for message in messages
+        ):
+            return messages
+        state_payload = {
+            "has_artifact": artifact_state.has_artifact,
+            "operation": artifact_state.operation,
+            "same_artifact_required": artifact_state.same_artifact_required,
+            "requires_read": artifact_state.requires_read,
+            "target": {
+                "id": artifact_state.artifact_id,
+                "filename": artifact_state.filename,
+                "type": artifact_state.artifact_type,
+                "title": artifact_state.title,
+            },
+        }
+        prompt = (
+            "Current request is a follow-up edit to an existing AgentHub artifact.\n"
+            "[AgentHub artifact operation state]\n"
+            + json.dumps(state_payload, ensure_ascii=False, indent=2)
+            + "\n"
+            "You must update the existing artifact, not answer with only a changelog or copy/save/open instructions.\n"
+            "If the latest artifact context has `content_truncated` or `read_hint`, output exactly one "
+            "`agenthub-tool-call` fenced block for `artifact.read` and stop immediately.\n"
+            f"{self._preferred_edit_path_line(allowed_tool_names)}"
+            "Keep the existing artifact id and filename from context when modifying the current file. If the request needs an additional page or file (for example a linked secondary page), create it separately under a new filename instead of rewriting everything into one file.\n"
+            "Never display `[AgentHub artifact context]` or its JSON to the user."
+        )
+        insert_at = 1 if messages and messages[0].get("role") == "system" else 0
+        if len(messages) > 1 and messages[1].get("role") == "system":
+            insert_at = 2
+        return [*messages[:insert_at], {"role": "system", "content": prompt, "sender": "AgentHub"}, *messages[insert_at:]]
+
+    def _preferred_edit_path_line(self, allowed_tool_names: list[str] | None) -> str:
+        enabled = set(allowed_tool_names or [])
+        if "artifact.edit" in enabled:
+            return (
+                "If full artifact content is available, prefer an `artifact.edit` tool call with exact "
+                "old_string/new_string replacements for targeted edits; use a complete updated "
+                "`agenthub-artifact` block only for large rewrites.\n"
+            )
+        if "code.diff_apply_to_artifact" in enabled:
+            return (
+                "If full artifact content is available, prefer a `code.diff_apply_to_artifact` tool call with a "
+                "precise unified diff for small edits; use a complete updated `agenthub-artifact` block for large rewrites.\n"
+            )
+        return "If full artifact content is available, output a complete updated `agenthub-artifact` block.\n"
+
+    def _artifact_protocol_retry_prompt(
+        self,
+        *,
+        artifact_state: _ArtifactOperationState,
+        raw_buffer: str,
+        allowed_tool_names: list[str] | None = None,
+    ) -> str | None:
+        leaked_context = _ARTIFACT_CONTEXT_MARKER in (raw_buffer or "")
+        parsed = parse_agent_output(self._strip_tool_call_fences(raw_buffer))
+        has_artifact_output = _has_artifact_output(parsed)
+        follow_up_missing_artifact = (
+            artifact_state.operation == "update"
+            and artifact_state.same_artifact_required
+            and not has_artifact_output
+        )
+        artifact_syntax_missing_artifact = "agenthub-artifact" in str(raw_buffer or "").lower() and not has_artifact_output
+        promised_missing_artifact = _promises_artifact_output(parsed.content) and not has_artifact_output
+        if not leaked_context and not follow_up_missing_artifact and not promised_missing_artifact and not artifact_syntax_missing_artifact:
+            return None
+        if not leaked_context and has_artifact_output:
+            return None
+        if leaked_context:
+            reason = "You displayed `[AgentHub artifact context]` in the user-facing reply."
+        elif artifact_syntax_missing_artifact:
+            reason = "You started an AgentHub artifact block but did not emit a valid complete artifact."
+        elif promised_missing_artifact:
+            reason = "You promised complete code or an updated file but did not emit a valid artifact or tool call."
+        else:
+            reason = "You answered a follow-up artifact edit without producing an artifact or tool call."
+        if artifact_state.requires_read:
+            action_line = "- The target artifact requires reading full content. Output exactly one `agenthub-tool-call` fenced block for `artifact.read` and stop.\n"
+        elif artifact_state.same_artifact_required:
+            enabled = set(allowed_tool_names or [])
+            options = []
+            if "artifact.edit" in enabled:
+                options.append("an `artifact.edit` tool call with exact old_string/new_string replacements (most reliable)")
+            if "code.diff_apply_to_artifact" in enabled:
+                options.append("a `code.diff_apply_to_artifact` tool call with a precise unified diff")
+            options.append("a complete updated `agenthub-artifact` block")
+            action_line = f"- Output {', or '.join(options)}.\n"
+        else:
+            action_line = "- Output a complete `agenthub-artifact` block containing the full deliverable code/file.\n"
+        target_line = (
+            f"- Target artifact id: `{artifact_state.artifact_id or '(unknown)'}`; filename: `{artifact_state.filename or '(unknown)'}`.\n"
+            if artifact_state.same_artifact_required
+            else ""
+        )
+        return (
+            "AgentHub protocol violation. "
+            f"{reason} Discard that answer and retry now.\n"
+            f"{target_line}"
+            f"{action_line}"
+            "- Skip prose if needed; emit only the tool call or artifact block so the response cannot be truncated before the deliverable.\n"
+            "- Keep the existing artifact id and filename when modifying the current file; additional new pages/files may be created under their own filenames.\n"
+            "- Do not show `[AgentHub artifact context]`, its JSON, copy/save/open instructions, changelog-only replies, or another 'below is the code' lead-in without the artifact."
+        )
+
+    async def _preflight_artifact_context_for_loop(
+        self,
+        *,
+        session: ChatSession,
+        db_session: AsyncSession,
+        message: ChatMessage,
+        loop_state: _AgentLoopState,
+        executor: ToolExecutor,
+    ) -> None:
+        artifact_state = loop_state.artifact_state
+        if (
+            artifact_state.operation != "update"
+            or not artifact_state.same_artifact_required
+            or not artifact_state.requires_read
+            or "artifact.read" not in loop_state.allowed_tool_names
+        ):
+            return
+        invocation = ToolInvocation(
+            id="artifact-preflight-read",
+            name="artifact.read",
+            arguments={
+                "artifact_id": artifact_state.artifact_id,
+                "filename": artifact_state.filename,
+                "mode": "full",
+                "max_chars": 24000,
+            },
+            agent=message.sender,
+            task_id=message.task_id,
+        )
+        result = await self._execute_preflight_tool(
+            session=session,
+            db_session=db_session,
+            message=message,
+            invocation=invocation,
+            executor=executor,
+            context=loop_state.tool_context,
+        )
+        if result is None:
+            return
+        if result.ok:
+            artifact_state.requires_read = bool(result.data.get("truncated"))
+        tool_result_content = self._preflight_tool_result_content(invocation, result)
+        loop_state.prompt_messages = [
+            *loop_state.prompt_messages,
+            {
+                "role": "user",
+                "content": f"[AgentHub tool result: {invocation.name}]\n{tool_result_content}",
+                "sender": "AgentHub",
+            },
+            {
+                "role": "system",
+                "content": (
+                    "AgentHub preflight completed. Use the artifact.read result above as the current full target artifact. "
+                    "Now produce the requested update for the same artifact id and filename."
+                ),
+                "sender": "AgentHub",
+            },
+        ]
+
+    def _preflight_tool_result_content(self, invocation: ToolInvocation, result: ToolResult) -> str:
+        payload = {
+            "ok": result.ok,
+            "tool": invocation.name,
+            "content": result.summary(),
+            "data": result.data,
+        }
+        if result.error:
+            payload["error"] = result.error
+        return json.dumps(payload, ensure_ascii=False)
+
+    async def _execute_preflight_tool(
+        self,
+        *,
+        session: ChatSession,
+        db_session: AsyncSession,
+        message: ChatMessage,
+        invocation: ToolInvocation,
+        executor: ToolExecutor,
+        context: ToolContext,
+    ) -> ToolResult | None:
+        record = await self._create_tool_record(db_session, session.id, message.id, invocation)
+        await self._broadcast_tool_event(session.id, "tool_call_started", invocation, record, None)
+        started = time.perf_counter()
+        try:
+            result = await executor.execute(context, invocation)
+        except Exception as exc:
+            duration_ms = max(0, int((time.perf_counter() - started) * 1000))
+            await self._finish_tool_record(
+                db_session,
+                record,
+                status="failed",
+                summary="",
+                error=str(exc),
+                artifact=None,
+                deployment=None,
+                duration_ms=duration_ms,
+            )
+            await self._append_tool_meta(
+                message,
+                {
+                    "id": invocation.id,
+                    "name": invocation.name,
+                    "status": "failed",
+                    "error": str(exc),
+                    "tool_call_db_id": record.id,
+                },
+            )
+            await self._broadcast_tool_event(session.id, "tool_call_failed", invocation, record, {"error": str(exc)})
+            await self._broadcast_message(db_session, session.id, message)
+            return None
+
+        await self._finish_tool_record(
+            db_session,
+            record,
+            status="completed" if result.ok else "failed",
+            summary=result.summary(),
+            error=result.error,
+            artifact=_sanitize_artifact(result.artifact),
+            deployment=_sanitize_deployment(result.deployment, _sanitize_artifact(result.artifact)),
+            duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+        )
+        result_artifact = _sanitize_artifact(result.artifact)
+        result_deployment = _sanitize_deployment(result.deployment, result_artifact)
+        await self._append_tool_meta(
+            message,
+            {
+                "id": invocation.id,
+                "name": invocation.name,
+                "status": "completed" if result.ok else "failed",
+                "summary": result.summary(260),
+                "duration_ms": result.duration_ms,
+                "artifact": self._artifact_meta(result_artifact),
+                "deployment": self._deployment_meta(result_deployment),
+                "error": result.error,
+                "tool_call_db_id": record.id,
+            },
+        )
+        await self._broadcast_tool_event(
+            session.id,
+            "tool_call_completed" if result.ok else "tool_call_failed",
+            invocation,
+            record,
+            result,
+        )
+        await self._broadcast_message(db_session, session.id, message)
+        return result
+
+    def _artifact_operation_state(self, prompt_messages: list[dict[str, Any]], user_content: str) -> _ArtifactOperationState:
+        latest = self._latest_artifact_context_state(prompt_messages)
+        if latest is None:
+            return _ArtifactOperationState()
+        text = str(user_content or "")
+        if not _ARTIFACT_EDIT_INTENT_RE.search(text):
+            return _ArtifactOperationState(has_artifact=True)
+        if _NEW_ARTIFACT_REQUEST_RE.search(text):
+            return _ArtifactOperationState(has_artifact=True, operation="create")
+        return _ArtifactOperationState(
+            has_artifact=True,
+            operation="update",
+            same_artifact_required=True,
+            requires_read=bool(latest.get("content_truncated") or latest.get("read_hint")),
+            artifact_id=str(latest.get("id") or ""),
+            filename=str(latest.get("filename") or ""),
+            artifact_type=str(latest.get("type") or ""),
+            title=str(latest.get("title") or ""),
+        )
+
+    def _latest_artifact_context_state(self, prompt_messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+        for message in reversed(prompt_messages):
+            if message.get("role") != "assistant":
+                continue
+            content = str(message.get("content") or "")
+            marker_at = content.find(_ARTIFACT_CONTEXT_MARKER)
+            if marker_at < 0:
+                continue
+            payload = self._load_artifact_context_payload(content[marker_at + len(_ARTIFACT_CONTEXT_MARKER):])
+            if not isinstance(payload, dict):
+                continue
+            artifacts = payload.get("artifacts")
+            if isinstance(artifacts, list):
+                candidates = [item for item in artifacts if isinstance(item, dict)]
+            elif isinstance(artifacts, dict):
+                candidates = [artifacts]
+            else:
+                candidates = [payload] if payload.get("type") else []
+            if candidates:
+                return candidates[-1]
+        return None
+
+    def _load_artifact_context_payload(self, text: str) -> dict[str, Any] | None:
+        brace_at = text.find("{")
+        if brace_at < 0:
+            return None
+        end_at = _scan_balanced_json_object(text, brace_at)
+        if end_at < 0:
+            return None
+        try:
+            payload = json.loads(text[brace_at:end_at])
+        except json.JSONDecodeError:
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def _agent_with_tools(self, agent: Any, tool_names: list[str]) -> Any:
         tools = self._tool_registry.openai_tools(tool_names)
         if agent is None:
@@ -1438,6 +2005,7 @@ class AgentDispatcher:
             "api_base": getattr(agent, "api_base", ""),
             "api_key": getattr(agent, "api_key", ""),
             "command_path": getattr(agent, "command_path", ""),
+            "working_dir": getattr(agent, "working_dir", ""),
             "custom": getattr(agent, "custom", False),
             "tool_names": list(tool_names),
             "tools": tools,
@@ -1446,9 +2014,11 @@ class AgentDispatcher:
     def _enabled_tool_names_for_agent(self, agent: Any) -> list[str]:
         all_names = self._tool_registry.tool_names()
         known = set(all_names)
+        provider = ""
         configured: Any = None
         has_config = False
         if isinstance(agent, dict):
+            provider = str(agent.get("provider") or "").strip()
             if "tool_names" in agent:
                 configured = agent.get("tool_names")
                 has_config = True
@@ -1456,15 +2026,24 @@ class AgentDispatcher:
                 configured = agent.get("toolNames")
                 has_config = True
         elif agent is not None and hasattr(agent, "tool_names"):
+            provider = str(getattr(agent, "provider", "") or "").strip()
             configured = getattr(agent, "tool_names")
             has_config = True
         if not has_config or configured is None:
+            provider_defaults = default_agenthub_tools_for_provider(provider)
+            if provider_defaults is not None:
+                return [name for name in provider_defaults if name in known]
             return all_names
         result: list[str] = []
         for item in list(configured or []):
             name = self._tool_registry.resolve_name(str(item or "").strip())
             if name in known and name not in result:
                 result.append(name)
+        if set(result) >= LEGACY_V1_FULL_TOOLSET:
+            # A stored list covering every tool that existed when it was saved
+            # means the user selected "all tools"; honour that intent for tools
+            # registered after the snapshot instead of silently excluding them.
+            return all_names
         return result
 
     def _supports_native_tools(self, agent: Any) -> bool:
@@ -1507,6 +2086,31 @@ class AgentDispatcher:
     def _is_tool_call_event(self, chunk: Any) -> bool:
         return isinstance(chunk, dict) and chunk.get("type") == "tool_calls" and isinstance(chunk.get("calls"), list)
 
+    def _is_cli_event(self, chunk: Any) -> bool:
+        return isinstance(chunk, CliEventDelta) or (
+            isinstance(chunk, dict) and chunk.get("type") == "cli_event"
+        )
+
+    def _cli_event_payload(self, event: CliEventDelta | dict[str, Any]) -> dict[str, Any]:
+        if isinstance(event, CliEventDelta):
+            return event.to_dict()
+        payload = dict(event.get("event") or event)
+        payload.pop("type", None)
+        return {key: value for key, value in payload.items() if value not in (None, "")}
+
+    def _cli_event_failure_message(self, event: CliEventDelta | dict[str, Any]) -> str | None:
+        payload = self._cli_event_payload(event)
+        status = str(payload.get("status") or "").lower()
+        kind = str(payload.get("kind") or "").lower()
+        if status != "failed" and kind not in {"error", "stderr"}:
+            return None
+        parts = [
+            str(payload.get("title") or "").strip(),
+            str(payload.get("detail") or payload.get("output") or "").strip(),
+        ]
+        message = " ".join(part for part in parts if part).strip() or "CLI execution failed"
+        return _trim_prompt_text(message, 900)
+
     def _tool_invocations_from_event(self, event: dict[str, Any], agent: str, task_id: str | None) -> list[ToolInvocation]:
         invocations: list[ToolInvocation] = []
         for index, item in enumerate(event.get("calls") or []):
@@ -1532,9 +2136,55 @@ class AgentDispatcher:
                 )
         return [item for item in invocations if item.name]
 
+    async def _append_cli_event_meta(self, message: ChatMessage, event: CliEventDelta | dict[str, Any]) -> None:
+        item = self._cli_event_payload(event)
+        if not item:
+            return
+        meta = dict(message.meta or {})
+        meta["kind"] = meta.get("kind") or "agent_message"
+        events = list(meta.get("cli_events") or [])
+        item_id = item.get("id")
+        replaced = False
+        for index, existing in enumerate(events):
+            if item_id and existing.get("id") == item_id:
+                merged = dict(existing)
+                merged.update(item)
+                events[index] = merged
+                replaced = True
+                break
+        if not replaced:
+            events.append(item)
+        meta["cli_events"] = events[-80:]
+        message.meta = meta
+
+    async def _broadcast_cli_event(
+        self,
+        session_id: int,
+        message: ChatMessage,
+        event: CliEventDelta | dict[str, Any],
+    ) -> None:
+        payload = self._cli_event_payload(event)
+        if not payload:
+            return
+        await self._broadcast(
+            None,
+            session_id,
+            {
+                "type": "cli_event",
+                "session_id": session_id,
+                "message_id": message.id,
+                "cli_event": payload,
+            },
+        )  # type: ignore[arg-type]
+
     def _extract_tool_call_fences(self, content: str, agent: str, task_id: str | None) -> list[ToolInvocation]:
         invocations: list[ToolInvocation] = []
-        for index, match in enumerate(_TOOL_FENCE_RE.finditer(content or "")):
+        matches = [
+            *_TOOL_FENCE_RE.finditer(content or ""),
+            *_TOOL_BRACKET_RE.finditer(content or ""),
+        ]
+        matches.sort(key=lambda item: item.start())
+        for index, match in enumerate(matches):
             try:
                 payload = json.loads(match.group("body").strip())
             except json.JSONDecodeError:
@@ -1558,7 +2208,9 @@ class AgentDispatcher:
         return invocations
 
     def _strip_tool_call_fences(self, content: str) -> str:
-        return _TOOL_FENCE_RE.sub("", content or "").strip()
+        text = _TOOL_FENCE_RE.sub("", content or "")
+        text = _TOOL_BRACKET_RE.sub("", text)
+        return text.strip()
 
     async def _run_tool_round(
         self,
@@ -1633,18 +2285,20 @@ class AgentDispatcher:
                 status="completed" if result.ok else "failed",
                 summary=result.summary(),
                 error=result.error,
-                artifact=result.artifact,
-                deployment=result.deployment,
+                artifact=_sanitize_artifact(result.artifact),
+                deployment=_sanitize_deployment(result.deployment, _sanitize_artifact(result.artifact)),
                 duration_ms=result.duration_ms,
             )
             if not result.ok:
                 failed = True
                 first_error = first_error or result.error or result.summary() or f"tool failed: {invocation.name}"
-            if result.artifact:
-                setattr(message, "_latest_tool_artifact", result.artifact)
+            result_artifact = _sanitize_artifact(result.artifact)
+            result_deployment = _sanitize_deployment(result.deployment, result_artifact)
+            if result_artifact:
+                setattr(message, "_latest_tool_artifact", result_artifact)
                 produced_artifact = True
-            if result.deployment:
-                setattr(message, "_latest_tool_deployment", result.deployment)
+            if result_deployment:
+                setattr(message, "_latest_tool_deployment", result_deployment)
                 produced_deployment = True
             await self._append_tool_meta(
                 message,
@@ -1654,8 +2308,8 @@ class AgentDispatcher:
                     "status": "completed" if result.ok else "failed",
                     "summary": result.summary(260),
                     "duration_ms": result.duration_ms,
-                    "artifact": self._artifact_meta(result.artifact),
-                    "deployment": self._deployment_meta(result.deployment),
+                    "artifact": self._artifact_meta(result_artifact),
+                    "deployment": self._deployment_meta(result_deployment),
                     "error": result.error,
                     "tool_call_db_id": record.id,
                 },
@@ -1766,12 +2420,14 @@ class AgentDispatcher:
             },
         }
         if isinstance(result, ToolResult):
+            result_artifact = _sanitize_artifact(result.artifact)
+            result_deployment = _sanitize_deployment(result.deployment, result_artifact)
             payload["tool_call"].update(
                 {
                     "summary": result.summary(260),
                     "duration_ms": result.duration_ms,
-                    "artifact": self._artifact_meta(result.artifact),
-                    "deployment": self._deployment_meta(result.deployment),
+                    "artifact": self._artifact_meta(result_artifact),
+                    "deployment": self._deployment_meta(result_deployment),
                     "error": result.error,
                 }
             )
@@ -1783,6 +2439,7 @@ class AgentDispatcher:
         return getattr(message, "_latest_tool_artifact", None), getattr(message, "_latest_tool_deployment", None)
 
     def _artifact_meta(self, artifact: dict[str, Any] | None) -> dict[str, Any] | None:
+        artifact = _sanitize_artifact(artifact)
         if not artifact:
             return None
         meta = {
@@ -1816,6 +2473,7 @@ class AgentDispatcher:
         return meta
 
     def _deployment_meta(self, deployment: dict[str, Any] | None) -> dict[str, Any] | None:
+        deployment = _sanitize_deployment(deployment)
         if not deployment:
             return None
         meta = {

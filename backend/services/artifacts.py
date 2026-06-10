@@ -32,6 +32,25 @@ you — it represents the current working version of a previously generated
 artifact. Treat it as authoritative when the user asks for follow-up edits.
 NEVER emit this marker yourself in your reply — it is system-only syntax.
 
+For follow-up edits, keep the original artifact `filename` and `id` unless the
+user explicitly asks for a new file or separate version.
+Follow-up edit requests are deliverable-file requests: your reply MUST include
+either a precise unified-diff tool call that updates the existing artifact, or
+the complete updated artifact block. For small edits, prefer a unified diff
+patch tool call so AgentHub can show accurate live +/− line counts. Do not
+answer only with a changelog, instructions to copy/save/open code, or "see
+below" without an artifact update.
+If the artifact context is truncated and includes `read_hint`, you MUST call
+the `artifact.read` tool first and wait for the tool result before editing.
+Do not reconstruct an artifact from `content_preview`.
+User-facing summaries should describe the result, not implementation
+mechanics. Do not mention internal tool names, patch failures, diff fallback,
+retries, or "failed diff" unless the user explicitly asks for debugging
+details. If the requested change is already present, say it is already present
+and offer a concrete incremental option such as changing placement, styling,
+copy, behavior, or adding another entry point. When you mention a filename in
+prose, it must match the artifact `filename` exactly.
+
 Default: answer in plain text. Only reach for an artifact when the user
 clearly wants a file or runnable code."""
 
@@ -105,6 +124,10 @@ def extract_thinking(raw: str) -> tuple[str, str, bool]:
 
 
 _FENCE_RE = re.compile(r"```(?P<header>[^\n`]*)\n(?P<body>.*?)```", re.DOTALL)
+_TOOL_BRACKET_RE = re.compile(
+    r"\[\s*agenthub-tool-call\s*\](?P<body>.*?)\[\s*/\s*agenthub-tool-call\s*\]",
+    re.DOTALL | re.IGNORECASE,
+)
 
 _LEAKED_MARKER = "[AgentHub artifact context]"
 _ARTIFACT_CONTEXT_INLINE_LIMIT = 2400
@@ -269,7 +292,7 @@ def parse_agent_output(raw_content: str) -> ParsedAgentOutput:
     artifact = _bundle_artifacts(items)
     deployment = _select_deployment(deployments, items)
     if artifact and not cleaned:
-        cleaned = "已生成可预览产物。"
+        cleaned = _artifact_ready_message(artifact)
     elif incomplete_artifact and not artifact:
         warning = "产物输出被截断，未能生成预览。请重试或缩短内容。"
         cleaned = f"{cleaned}\n\n{warning}".strip() if cleaned else warning
@@ -296,6 +319,13 @@ def stream_agent_output(visible_content: str) -> StreamedAgentOutput:
 
     for start, end, header, body, _closed in _iter_stream_fences(content):
         candidate = _artifact_hint_from_stream_fence(header, body)
+        if not candidate:
+            continue
+        consumed.append((start, end))
+        hint = hint or candidate
+
+    for start, end, body in _iter_tool_call_brackets(content):
+        candidate = _tool_call_hint_from_json_text(body)
         if not candidate:
             continue
         consumed.append((start, end))
@@ -359,6 +389,7 @@ def _artifact_generation_status(hint: dict[str, Any]) -> dict[str, Any]:
         action = "正在修改" if artifact_type == "diff" else "正在创建"
     additions = _safe_int(hint.get("additions"))
     deletions = _safe_int(hint.get("deletions"))
+    show_stats = bool(hint.get("showStats") or artifact_type == "diff")
     labels = {
         "html": "正在生成网页文件",
         "diff": "正在生成 Diff",
@@ -375,6 +406,7 @@ def _artifact_generation_status(hint: dict[str, Any]) -> dict[str, Any]:
         "filename": filename,
         "additions": additions,
         "deletions": deletions,
+        "showStats": show_stats,
         "steps": [{"name": name, "status": "processing"}],
     }
 
@@ -459,6 +491,10 @@ def _iter_stream_fences(content: str) -> list[tuple[int, int, str, str, bool]]:
         fences.append((start, close + 3, header, content[body_start:close].strip("\n"), True))
         cursor = close + 3
     return fences
+
+
+def _iter_tool_call_brackets(content: str) -> list[tuple[int, int, str]]:
+    return [(match.start(), match.end(), match.group("body")) for match in _TOOL_BRACKET_RE.finditer(content or "")]
 
 
 def _artifact_hint_from_stream_fence(header: str, body: str) -> dict[str, Any] | None:
@@ -993,6 +1029,22 @@ def _select_deployment(deployments: list[dict[str, Any]], artifacts: list[dict[s
         "artifactTitle": html_artifact.get("title"),
         "artifact": html_artifact,
     }
+
+
+def _artifact_ready_message(artifact: dict[str, Any]) -> str:
+    items = _iter_artifact_items(artifact)
+    names = []
+    for item in items:
+        name = str(item.get("filename") or item.get("title") or "").strip()
+        if name:
+            names.append(name)
+    verb = "已更新" if any(str(item.get("changeType") or "") == "modified" for item in items) else "已生成"
+    if not names:
+        return f"{verb}可预览产物，点击卡片查看。"
+    if len(names) == 1:
+        return f"{verb}产物 {names[0]}，点击卡片即可预览。"
+    listed = "、".join(names[:3]) + ("等" if len(names) > 3 else "")
+    return f"{verb} {len(names)} 个产物（{listed}），点击卡片即可预览。"
 
 
 def _bundle_artifacts(items: list[dict[str, Any]]) -> dict[str, Any] | None:

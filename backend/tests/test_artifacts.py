@@ -1,6 +1,7 @@
 import unittest
 
 from backend.services.artifacts import content_with_artifact_context, parse_agent_output, stream_agent_output
+from backend.services.artifacts import ARTIFACT_SYSTEM_PROMPT
 
 
 class ArtifactParserTests(unittest.TestCase):
@@ -21,6 +22,16 @@ class ArtifactParserTests(unittest.TestCase):
         self.assertIn("content_truncated", content)
         self.assertIn("artifact.read", content)
         self.assertLess(len(content), len(body))
+
+    def test_artifact_prompt_keeps_existing_identity_for_follow_up_edits(self):
+        self.assertIn("keep the original artifact `filename` and `id`", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("MUST include", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("complete updated artifact block", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("MUST call", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("Do not reconstruct", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("separate version", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("already present", ARTIFACT_SYSTEM_PROMPT)
+        self.assertIn("filename", ARTIFACT_SYSTEM_PROMPT)
 
     def test_shell_code_fences_stay_in_message_body(self):
         parsed = parse_agent_output(
@@ -74,6 +85,17 @@ class ArtifactParserTests(unittest.TestCase):
         self.assertEqual(parsed.artifact["filename"], "index.html")
         self.assertNotIn("agenthub-artifact", parsed.content)
         self.assertNotIn("<!doctype", parsed.content)
+
+    def test_artifact_only_reply_gets_descriptive_placeholder(self):
+        parsed = parse_agent_output(
+            "```agenthub-artifact\n"
+            '{"type":"html","title":"Login","filename":"index.html","language":"html","code":"<!doctype html><html><body>Hello</body></html>"}\n'
+            "```"
+        )
+
+        self.assertIsNotNone(parsed.artifact)
+        self.assertIn("index.html", parsed.content)
+        self.assertIn("预览", parsed.content)
 
     def test_truncated_agenthub_artifact_fence_is_hidden(self):
         parsed = parse_agent_output(
@@ -159,6 +181,15 @@ class ArtifactStreamTests(unittest.TestCase):
         self.assertEqual(streamed.task_status["action"], "正在修改")
         self.assertEqual(streamed.task_status["additions"], 3)
         self.assertEqual(streamed.task_status["deletions"], 0)
+
+    def test_bracket_tool_call_is_hidden_while_streaming(self):
+        streamed = stream_agent_output(
+            '[agenthub-tool-call] {"tool":"artifact.read","arguments":{"artifact_id":"artifact-1","mode":"auto"}} [/agenthub-tool-call]'
+        )
+
+        self.assertEqual(streamed.content, "")
+        self.assertEqual(streamed.task_status["kind"], "artifact_generation")
+        self.assertNotIn("agenthub-tool-call", streamed.content)
 
 
 if __name__ == "__main__":

@@ -242,12 +242,410 @@ def test_stream_agent_reply_marks_same_filename_artifact_as_modified(monkeypatch
 
         progress = next(payload for payload in manager.payloads if (payload.get("task_status") or {}).get("kind") == "artifact_generation")
         assert progress["task_status"]["action"] == "正在修改"
-        assert progress["task_status"]["additions"] == 0
-        assert progress["task_status"]["deletions"] == 1
+        assert progress["task_status"]["showStats"] is False
         assert state.artifact["changeType"] == "modified"
         assert state.artifact["additions"] == 0
         assert state.artifact["deletions"] == 1
         assert state.deployment["artifact"]["changeType"] == "modified"
+
+    _run(run())
+
+
+def test_stream_agent_reply_retries_follow_up_artifact_edit_without_artifact(monkeypatch):
+    async def run():
+        old_html = "<!doctype html><html><body><script>let gameSpeed = 80;</script></body></html>"
+        new_html = "<!doctype html><html><body><script>let gameSpeed = 50;</script></body></html>"
+        artifact_payload = json.dumps(
+            {
+                "type": "html",
+                "title": "Snake Game",
+                "filename": "index.html",
+                "language": "html",
+                "code": new_html,
+            },
+            ensure_ascii=False,
+        )
+        calls = 0
+        seen_messages = []
+
+        async def fake_stream(messages, _agent):
+            nonlocal calls
+            calls += 1
+            seen_messages.append(messages)
+            if calls == 1:
+                yield "没问题！我已经将游戏速度提升到了极速模式。请保存并刷新页面。"
+                return
+            yield f"已按协议重新生成。\n\n```agenthub-artifact\n{artifact_payload}\n```"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        db_session.add(
+            ChatMessage(
+                id=7,
+                session_id=42,
+                sender="BugWe",
+                avatar="B",
+                content="旧版本",
+                is_user=False,
+                artifact={
+                    "id": "artifact-1",
+                    "type": "html",
+                    "title": "Snake Game",
+                    "filename": "index.html",
+                    "language": "html",
+                    "code": old_html,
+                    "changeType": "created",
+                },
+                created_at=datetime(2026, 1, 1),
+            )
+        )
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[
+                {
+                    "role": "assistant",
+                    "sender": "BugWe",
+                    "content": (
+                        "旧版本\n\n[AgentHub artifact context]\n"
+                        '{"artifacts":[{"id":"artifact-1","type":"html","filename":"index.html","content":"'
+                        + old_html.replace('"', '\\"')
+                        + '"}]}'
+                    ),
+                }
+            ],
+            user_content="再提高速度",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        assert calls == 2
+        assert any("AgentHub protocol violation" in message["content"] for message in seen_messages[-1])
+        assert state.artifact["filename"] == "index.html"
+        assert state.artifact["changeType"] == "modified"
+        assert "请保存并刷新页面" not in state.content
+
+    _run(run())
+
+
+def test_stream_agent_reply_retries_promised_artifact_creation_without_artifact(monkeypatch):
+    async def run():
+        html = "<!doctype html><html><body><h1>Login</h1></body></html>"
+        artifact_payload = json.dumps(
+            {
+                "type": "html",
+                "title": "Login",
+                "filename": "index.html",
+                "language": "html",
+                "code": html,
+            },
+            ensure_ascii=False,
+        )
+        calls = 0
+
+        async def fake_stream(_messages, _agent):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                yield "\u4ee5\u4e0b\u662f\u5b8c\u6574\u4ee3\u7801\uff1a"
+                return
+            yield f"done\n\n```agenthub-artifact\n{artifact_payload}\n```"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[],
+            user_content="\u5e2e\u6211\u5199\u4e00\u4e2a\u767b\u5f55\u9875",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        assert calls == 2
+        assert state.failed is False
+        assert state.artifact["filename"] == "index.html"
+        assert state.artifact["code"] == html
+
+    _run(run())
+
+
+def test_stream_agent_reply_marks_protocol_failure_after_retry_exhausted(monkeypatch):
+    async def run():
+        calls = 0
+
+        async def fake_stream(_messages, _agent):
+            nonlocal calls
+            calls += 1
+            yield "\u6ca1\u95ee\u9898\uff0c\u4ee5\u4e0b\u662f\u66f4\u65b0\u540e\u7684\u5b8c\u6574\u4ee3\u7801\uff1a"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[],
+            user_content="\u6dfb\u52a0\u7528\u6237\u6307\u5f15\u4ea4\u4e92",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        assert calls == 1 + dispatcher_module._ARTIFACT_PROTOCOL_MAX_RETRIES
+        assert state.failed is True
+        assert state.error == dispatcher_module._ARTIFACT_PROTOCOL_FAILED_ERROR
+        assert state.artifact is None
+        assert state.deployment is None
+        assert "\u672a\u751f\u6210\u53ef\u9884\u89c8\u4ea7\u7269" in state.content
+
+    _run(run())
+
+
+def test_sanitize_artifact_drops_empty_shell():
+    assert dispatcher_module._sanitize_artifact({"type": None, "filename": "index.html"}) is None
+    assert dispatcher_module._sanitize_artifact({"type": "html", "filename": "index.html", "code": ""}) is None
+    assert dispatcher_module._sanitize_artifact({"type": "html", "filename": "index.html", "code": "<html></html>"})[
+        "filename"
+    ] == "index.html"
+
+
+def test_stream_agent_reply_frontloads_follow_up_artifact_edit_protocol(monkeypatch):
+    async def run():
+        old_html = "<!doctype html><html><body><script>let gameSpeed = 80;</script></body></html>"
+        seen_messages = []
+
+        async def fake_stream(messages, _agent):
+            seen_messages.append(messages)
+            yield "已更新。\n\n```agenthub-artifact\n"
+            yield json.dumps(
+                {
+                    "type": "html",
+                    "title": "Snake",
+                    "filename": "index.html",
+                    "language": "html",
+                    "code": old_html.replace("80", "50"),
+                },
+                ensure_ascii=False,
+            )
+            yield "\n```"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[
+                {
+                    "role": "assistant",
+                    "sender": "BugWe",
+                    "content": (
+                        "旧版本\n\n[AgentHub artifact context]\n"
+                        '{"artifacts":[{"id":"artifact-1","type":"html","filename":"index.html","content":"'
+                        + old_html.replace('"', '\\"')
+                        + '"}]}'
+                    ),
+                }
+            ],
+            user_content="再提高速度",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        first_prompt = seen_messages[0]
+        protocol_message = next(
+            message for message in first_prompt
+            if "Current request is a follow-up edit to an existing AgentHub artifact" in message.get("content", "")
+        )
+        assert '"operation": "update"' in protocol_message["content"]
+        assert '"same_artifact_required": true' in protocol_message["content"]
+        assert '"filename": "index.html"' in protocol_message["content"]
+        assert "output exactly one `agenthub-tool-call`" in protocol_message["content"]
+        assert "prefer an `artifact.edit` tool call" in protocol_message["content"]
+        assert "complete updated `agenthub-artifact` block" in protocol_message["content"]
+        assert "Never display `[AgentHub artifact context]`" in protocol_message["content"]
+
+    _run(run())
+
+
+def test_stream_agent_reply_artifact_operation_state_requires_read_for_truncated_context(monkeypatch):
+    async def run():
+        seen_messages = []
+
+        async def fake_stream(messages, _agent):
+            seen_messages.append(messages)
+            yield "No tool needed."
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[
+                {
+                    "role": "assistant",
+                    "sender": "BugWe",
+                    "content": (
+                        "旧版本\n\n[AgentHub artifact context]\n"
+                        '{"artifacts":[{"id":"artifact-1","type":"html","filename":"index.html",'
+                        '"content_preview":"<!doctype html>...","content_truncated":true,'
+                        '"read_hint":{"tool":"artifact.read","arguments":{"artifact_id":"artifact-1","mode":"auto"}}}]}'
+                    ),
+                }
+            ],
+            user_content="再提高速度",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        protocol_message = next(
+            message for message in seen_messages[0]
+            if "Current request is a follow-up edit to an existing AgentHub artifact" in message.get("content", "")
+        )
+        assert '"requires_read": true' in protocol_message["content"]
+        assert '"id": "artifact-1"' in protocol_message["content"]
+        assert "output exactly one `agenthub-tool-call`" in protocol_message["content"]
+
+    _run(run())
+
+
+def test_stream_agent_reply_preflights_artifact_read_before_model_for_truncated_update(monkeypatch):
+    async def run():
+        old_html = "<!doctype html><html><body><script>let gameSpeed = 80;</script></body></html>"
+        new_html = old_html.replace("80", "50")
+        seen_messages = []
+
+        async def fake_stream(messages, _agent):
+            seen_messages.append(messages)
+            yield "已更新。\n\n```agenthub-artifact\n"
+            yield json.dumps(
+                {
+                    "type": "html",
+                    "title": "Snake",
+                    "filename": "index.html",
+                    "language": "html",
+                    "code": new_html,
+                },
+                ensure_ascii=False,
+            )
+            yield "\n```"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        db_session.add(
+            ChatMessage(
+                id=7,
+                session_id=42,
+                sender="BugWe",
+                avatar="B",
+                content="旧版本",
+                is_user=False,
+                artifact={
+                    "id": "artifact-1",
+                    "type": "html",
+                    "title": "Snake",
+                    "filename": "index.html",
+                    "language": "html",
+                    "code": old_html,
+                },
+                created_at=datetime(2026, 1, 1),
+            )
+        )
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[
+                {
+                    "role": "assistant",
+                    "sender": "BugWe",
+                    "content": (
+                        "旧版本\n\n[AgentHub artifact context]\n"
+                        '{"artifacts":[{"id":"artifact-1","type":"html","filename":"index.html",'
+                        '"content_preview":"<!doctype html>...","content_truncated":true,'
+                        '"read_hint":{"tool":"artifact.read","arguments":{"artifact_id":"artifact-1","mode":"auto"}}}]}'
+                    ),
+                }
+            ],
+            user_content="再提高速度",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        assert any(obj.__class__.__name__ == "ToolCall" and obj.tool_name == "artifact.read" for obj in db_session._objects)
+        assert any(payload.get("type") == "tool_call_completed" for payload in manager.payloads)
+        first_prompt_text = "\n\n".join(str(message.get("content") or "") for message in seen_messages[0])
+        assert "[AgentHub tool result: artifact.read]" in first_prompt_text
+        assert old_html in first_prompt_text
+        assert state.artifact["code"] == new_html
+
+    _run(run())
+
+
+def test_stream_agent_reply_retries_leaked_artifact_context_even_if_parseable(monkeypatch):
+    async def run():
+        old_html = "<!doctype html><html><body><script>let gameSpeed = 80;</script></body></html>"
+        new_html = "<!doctype html><html><body><script>let gameSpeed = 45;</script></body></html>"
+        leaked_context = (
+            '[AgentHub artifact context]\n'
+            '{"artifacts":[{"id":"artifact-1","type":"html","title":"Snake","filename":"index.html",'
+            '"language":"html","content":"'
+            + old_html.replace('"', '\\"')
+            + '"}]}'
+        )
+        artifact_payload = json.dumps(
+            {
+                "type": "html",
+                "title": "Snake",
+                "filename": "index.html",
+                "language": "html",
+                "code": new_html,
+            },
+            ensure_ascii=False,
+        )
+        calls = 0
+
+        async def fake_stream(_messages, _agent):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                yield "我改好了。\n\n" + leaked_context
+                return
+            yield f"已按协议重新生成。\n\n```agenthub-artifact\n{artifact_payload}\n```"
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="BugWe",
+            history=[{"role": "assistant", "sender": "BugWe", "content": "旧版本\n\n" + leaked_context}],
+            user_content="再提高速度",
+            db_session=db_session,
+            agent_override={"name": "BugWe", "avatar": "B", "provider": "vllm"},
+        )
+
+        assert calls == 2
+        assert state.artifact["filename"] == "index.html"
+        assert state.artifact["code"] == new_html
+        assert "[AgentHub artifact context]" not in state.content
 
     _run(run())
 

@@ -74,6 +74,39 @@ def build_default_registry() -> ToolRegistry:
     )
     registry.register(
         ToolDefinition(
+            name="artifact.edit",
+            description="Apply exact string replacements to an existing session artifact. The most reliable way to make targeted edits.",
+            permission=ToolPermission.WRITE_SESSION,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "integer"},
+                    "artifact_id": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                    "replace_all": {"type": "boolean", "default": False},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": {"type": "string"},
+                                "new_string": {"type": "string"},
+                                "replace_all": {"type": "boolean", "default": False},
+                            },
+                            "required": ["old_string", "new_string"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "additionalProperties": False,
+            },
+        ),
+        artifact_edit,
+    )
+    registry.register(
+        ToolDefinition(
             name="code.diff_analyze",
             description="Parse a unified diff and return files, hunks, and add/delete statistics.",
             permission=ToolPermission.READ,
@@ -222,6 +255,124 @@ async def artifact_write(context: ToolContext, args: dict[str, Any]) -> ToolResu
         deployment=deployment,
         data={"artifact": _artifact_public_meta(artifact)},
     )
+
+
+async def artifact_edit(context: ToolContext, args: dict[str, Any]) -> ToolResult:
+    edits = _normalize_artifact_edits(args)
+    if not edits:
+        return ToolResult(
+            ok=False,
+            content="Provide `old_string` and `new_string`, or a non-empty `edits` array.",
+            error="edit arguments required",
+        )
+    artifact_id = str(args.get("artifact_id") or "").strip()
+    message = await _find_artifact_by_id(context, artifact_id) if artifact_id else None
+    if message is None:
+        message = await _find_artifact_message(context, args)
+    if message is None:
+        return ToolResult(ok=False, content="No matching artifact found.", error="artifact not found")
+    base_artifact = _pick_artifact(message.artifact, args.get("artifact_id"), args.get("filename"))
+    if base_artifact is None:
+        return ToolResult(ok=False, content="No matching artifact found.", error="artifact not found")
+    if str(base_artifact.get("encoding") or "").lower() == "base64":
+        return ToolResult(ok=False, content="Binary artifacts cannot be edited with string replacement.", error="binary artifact")
+
+    patched = _artifact_body(base_artifact)
+    applied = 0
+    for index, edit in enumerate(edits):
+        old_string = edit["old_string"]
+        new_string = edit["new_string"]
+        if old_string == new_string:
+            return ToolResult(
+                ok=False,
+                content=f"Edit {index + 1}: old_string and new_string are identical.",
+                error="no-op edit",
+                data={"failedEditIndex": index},
+            )
+        occurrences = patched.count(old_string)
+        if occurrences == 0:
+            return ToolResult(
+                ok=False,
+                content=(
+                    f"Edit {index + 1}: old_string not found in {base_artifact.get('filename') or 'the artifact'}. "
+                    "Copy the exact text from artifact.read, including whitespace and indentation."
+                ),
+                error="old_string not found",
+                data={"failedEditIndex": index},
+            )
+        if occurrences > 1 and not edit["replace_all"]:
+            return ToolResult(
+                ok=False,
+                content=(
+                    f"Edit {index + 1}: old_string matches {occurrences} locations. "
+                    "Include more surrounding context to make it unique, or set replace_all=true."
+                ),
+                error="old_string not unique",
+                data={"failedEditIndex": index, "occurrences": occurrences},
+            )
+        patched = patched.replace(old_string, new_string) if edit["replace_all"] else patched.replace(old_string, new_string, 1)
+        applied += occurrences if edit["replace_all"] else 1
+
+    base_text = _artifact_body(base_artifact)
+    artifact = {
+        "id": _artifact_id("edited"),
+        "type": base_artifact.get("type") or "code",
+        "title": base_artifact.get("title") or base_artifact.get("filename") or "edited",
+        "filename": base_artifact.get("filename") or "edited.txt",
+        "language": base_artifact.get("language") or "",
+        "code": patched,
+        "changeType": "modified",
+        **_replace_line_stats(base_text, patched),
+    }
+    if base_artifact.get("mimeType"):
+        artifact["mimeType"] = base_artifact["mimeType"]
+    return ToolResult(
+        ok=True,
+        content=f"Applied {applied} replacement(s) to {artifact['filename']}.",
+        artifact=artifact,
+        deployment=_deployment_for(artifact),
+        data={
+            "status": "applied",
+            "replacements": applied,
+            "baseMessageId": message.id,
+            "artifact": _artifact_public_meta(artifact),
+        },
+    )
+
+
+def _normalize_artifact_edits(args: dict[str, Any]) -> list[dict[str, Any]]:
+    edits: list[dict[str, Any]] = []
+    raw_edits = args.get("edits")
+    if isinstance(raw_edits, list):
+        for item in raw_edits:
+            if isinstance(item, dict) and item.get("old_string"):
+                edits.append(
+                    {
+                        "old_string": str(item.get("old_string")),
+                        "new_string": str(item.get("new_string") or ""),
+                        "replace_all": bool(item.get("replace_all")),
+                    }
+                )
+    elif args.get("old_string"):
+        edits.append(
+            {
+                "old_string": str(args.get("old_string")),
+                "new_string": str(args.get("new_string") or ""),
+                "replace_all": bool(args.get("replace_all")),
+            }
+        )
+    return edits
+
+
+def _replace_line_stats(before: str, after: str) -> dict[str, int]:
+    additions = 0
+    deletions = 0
+    for line in difflib.ndiff(before.splitlines(), after.splitlines()):
+        if line.startswith("+ "):
+            additions += 1
+        elif line.startswith("- "):
+            deletions += 1
+    return {"additions": additions, "deletions": deletions}
 
 
 async def diff_analyze(context: ToolContext, args: dict[str, Any]) -> ToolResult:

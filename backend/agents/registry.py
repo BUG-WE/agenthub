@@ -5,6 +5,58 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+CLI_PROVIDERS = {"claude_code", "codex_cli", "gemini_cli"}
+CLI_DEFAULT_AGENTHUB_TOOLS = ["artifact.read", "code.diff_analyze", "session.search"]
+
+# The complete V1 tool list before artifact.edit existed. Saved tool configs
+# covering this whole set were "select all" snapshots, not deliberate
+# exclusions of tools registered later.
+LEGACY_V1_FULL_TOOLSET = frozenset(
+    {
+        "artifact.read",
+        "artifact.write",
+        "code.diff_analyze",
+        "code.diff_apply_to_artifact",
+        "webpage.generate_or_repair_html",
+        "document.create_docx",
+        "presentation.create_pptx",
+        "session.search",
+    }
+)
+
+CLI_NATIVE_CAPABILITIES: dict[str, list[dict[str, str]]] = {
+    "claude_code": [
+        {"name": "repo_read", "label": "读取代码库", "description": "通过 Claude Code CLI 理解项目文件与上下文。"},
+        {"name": "code_edit", "label": "代码编辑", "description": "由 Claude Code CLI 自行规划并修改代码。"},
+        {"name": "shell", "label": "命令执行", "description": "CLI runtime 按自身权限执行命令和检查结果。"},
+    ],
+    "codex_cli": [
+        {"name": "repo_read", "label": "读取代码库", "description": "通过 Codex CLI 读取本地项目上下文。"},
+        {"name": "code_edit", "label": "代码编辑", "description": "由 Codex CLI 在 sandbox 策略内完成实现和修改。"},
+        {"name": "review", "label": "代码审查", "description": "使用 Codex CLI 自带代码分析与审查能力。"},
+    ],
+    "gemini_cli": [
+        {"name": "repo_read", "label": "读取代码库", "description": "通过 Gemini CLI 读取项目或命令行上下文。"},
+        {"name": "code_generate", "label": "代码生成", "description": "由 Gemini CLI 处理代码生成和修复任务。"},
+        {"name": "multimodal", "label": "多模态能力", "description": "具体能力取决于本地 Gemini CLI 和模型配置。"},
+    ],
+}
+
+
+def is_cli_provider(provider: str) -> bool:
+    return str(provider or "") in CLI_PROVIDERS
+
+
+def default_agenthub_tools_for_provider(provider: str) -> list[str] | None:
+    if is_cli_provider(provider):
+        return list(CLI_DEFAULT_AGENTHUB_TOOLS)
+    return None
+
+
+def native_capabilities_for_provider(provider: str) -> list[dict[str, str]]:
+    return [dict(item) for item in CLI_NATIVE_CAPABILITIES.get(str(provider or ""), [])]
+
+
 @dataclass(frozen=True)
 class AgentMeta:
     """Immutable metadata for one Agent."""
@@ -21,8 +73,10 @@ class AgentMeta:
     api_base: str = ""
     api_key: str = ""
     command_path: str = ""
+    working_dir: str = ""
     custom: bool = False
     tool_names: list[str] | None = None
+    native_capabilities: list[dict[str, str]] | None = None
 
 
 LEGACY_ORCHESTRATOR_SYSTEM_PROMPT = (
@@ -84,6 +138,8 @@ AGENTS: list[AgentMeta] = [
         tags=["Claude Code", "CLI Agent", "代码生成"],
         provider="claude_code",
         model="claude-sonnet-4-5",
+        tool_names=default_agenthub_tools_for_provider("claude_code"),
+        native_capabilities=native_capabilities_for_provider("claude_code"),
         system_prompt=(
             "你是 Claude Code，一个通过 Claude Code CLI 运行的编程 Agent。"
             "你擅长理解代码库、规划修改、解释变更，并用中文清晰回复。"
@@ -95,6 +151,8 @@ AGENTS: list[AgentMeta] = [
         description="OpenAI Codex CLI，本地非交互式编码 Agent",
         tags=["Codex", "CLI Agent", "代码审查", "代码生成"],
         provider="codex_cli",
+        tool_names=default_agenthub_tools_for_provider("codex_cli"),
+        native_capabilities=native_capabilities_for_provider("codex_cli"),
         system_prompt=(
             "你是 Codex CLI，一个本地非交互式编码 Agent。"
             "你擅长代码审查、修复和实现任务，并用中文简洁回复。"
@@ -117,6 +175,8 @@ AGENTS: list[AgentMeta] = [
         description="Google Gemini CLI，命令行 AI 编码助手",
         tags=["Gemini", "CLI Agent", "代码生成"],
         provider="gemini_cli",
+        tool_names=default_agenthub_tools_for_provider("gemini_cli"),
+        native_capabilities=native_capabilities_for_provider("gemini_cli"),
         system_prompt=(
             "你是 Gemini，Google 的多模态 AI 助手，通过 Gemini CLI 运行。"
             "你擅长代码生成、Bug 修复和多模态分析。"
@@ -146,12 +206,13 @@ def agent_meta_from_custom(agent: object) -> AgentMeta:
     """Convert a persisted CustomAgent row into registry-style metadata."""
 
     tool_names = getattr(agent, "tool_names", None)
+    provider = getattr(agent, "provider", "openai_compatible")
     return AgentMeta(
         name=getattr(agent, "name"),
         avatar=getattr(agent, "avatar"),
         description=getattr(agent, "description", ""),
         tags=list(getattr(agent, "tags", []) or []),
-        provider=getattr(agent, "provider", "openai_compatible"),
+        provider=provider,
         model=getattr(agent, "model", ""),
         system_prompt=getattr(agent, "system_prompt", ""),
         enabled=bool(getattr(agent, "enabled", True)),
@@ -159,8 +220,10 @@ def agent_meta_from_custom(agent: object) -> AgentMeta:
         api_base=getattr(agent, "api_base", ""),
         api_key=getattr(agent, "api_key", ""),
         command_path=getattr(agent, "command_path", ""),
+        working_dir=getattr(agent, "working_dir", ""),
         custom=True,
-        tool_names=list(tool_names) if isinstance(tool_names, list) else None,
+        tool_names=list(tool_names) if isinstance(tool_names, list) else default_agenthub_tools_for_provider(provider),
+        native_capabilities=native_capabilities_for_provider(provider),
     )
 
 
