@@ -72,12 +72,38 @@ class _Dispatcher(AgentDispatcher):
             content = f"{model_name} reply"
         return _Reply(content=content)
 
-    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None, task_id=None):
-        self.stream_calls.append({"model_name": model_name, "history": history, "user_content": user_content, "agent_override": agent_override, "synthetic": False, "task_id": task_id})
+    async def _stream_agent_reply(
+        self,
+        *,
+        session,
+        model_name,
+        history,
+        user_content,
+        db_session,
+        agent_override=None,
+        task_id=None,
+        delete_empty_failure=False,
+    ):
+        self.stream_calls.append(
+            {
+                "model_name": model_name,
+                "history": history,
+                "user_content": user_content,
+                "agent_override": agent_override,
+                "synthetic": False,
+                "task_id": task_id,
+                "delete_empty_failure": delete_empty_failure,
+            }
+        )
         if self.replies:
             content = self.replies.pop(0)
         else:
             content = f"{model_name} reply"
+        if delete_empty_failure and not str(content or "").strip() and self._manager is not None:
+            await self._manager.broadcast_session(
+                session.id,
+                {"type": "message_deleted", "session_id": session.id, "id": 9000 + len(self.stream_calls)},
+            )
         return _Reply(content=content)
 
     async def _run_group_flow_legacy(self, session, history, user_content, db_session):
@@ -248,8 +274,11 @@ def test_single_empty_worker_reply_retries_and_recovers(monkeypatch):
             assert summary["completion_rate"] == 100
             worker_calls = [call for call in dispatcher.stream_calls if not call["synthetic"]]
             assert len(worker_calls) == 2
+            assert worker_calls[0]["delete_empty_failure"] is True
             retry_prompt = "\n".join(message["content"] for message in worker_calls[1]["history"])
             assert "previous response for this subtask was empty" in retry_prompt
+            deleted = [payload for payload in manager.payloads if payload.get("type") == "message_deleted"]
+            assert len(deleted) == 1
 
         await _with_db(scenario)
 

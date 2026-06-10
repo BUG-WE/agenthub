@@ -60,7 +60,18 @@ class _Dispatcher:
         self.finished = {}
         self.notes = []
 
-    async def _stream_agent_reply(self, *, session, model_name, history, user_content, db_session, agent_override=None, task_id=None):
+    async def _stream_agent_reply(
+        self,
+        *,
+        session,
+        model_name,
+        history,
+        user_content,
+        db_session,
+        agent_override=None,
+        task_id=None,
+        delete_empty_failure=False,
+    ):
         self.calls.append(
             {
                 "model_name": model_name,
@@ -68,6 +79,7 @@ class _Dispatcher:
                 "user_content": user_content,
                 "db_session_id": getattr(db_session, "id", None),
                 "task_id": task_id,
+                "delete_empty_failure": delete_empty_failure,
             }
         )
         self.started[model_name] = time.perf_counter()
@@ -166,6 +178,7 @@ def test_worker_message_receives_task_id():
         await executor.run_once([_task("t1", "Claude")])
 
         assert dispatcher.calls[0]["task_id"] == "t1"
+        assert dispatcher.calls[0]["delete_empty_failure"] is True
 
     _run(run())
 
@@ -357,6 +370,8 @@ def test_empty_reply_retries_once_and_uses_second_result():
         assert results["t1"].status is TaskStatus.OK
         assert results["t1"].content == "Qwen output"
         assert [call["model_name"] for call in dispatcher.calls] == ["Qwen", "Qwen"]
+        assert dispatcher.calls[0]["delete_empty_failure"] is True
+        assert dispatcher.calls[1]["delete_empty_failure"] is False
         retry_prompt = "\n".join(message["content"] for message in dispatcher.calls[1]["history"])
         assert "previous response for this subtask was empty" in retry_prompt
         assert not dispatcher.notes

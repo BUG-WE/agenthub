@@ -1262,6 +1262,7 @@ class AgentDispatcher:
                     user_content="",
                     db_session=db_session,
                     task_id=task.id,
+                    delete_empty_failure=True,
                 )
                 if self._should_retry_pm_empty_reply(reply):
                     retry_prompt = [
@@ -1438,6 +1439,7 @@ class AgentDispatcher:
         db_session: AsyncSession,
         agent_override: Any | None = None,
         task_id: str | None = None,
+        delete_empty_failure: bool = False,
     ) -> _StreamState:
         prompt_messages = self._build_prompt_messages(history, user_content)
         state = _StreamState()
@@ -1653,6 +1655,16 @@ class AgentDispatcher:
         message.deployment = final_deployment
         message.reasoning = parsed.reasoning or None
         message.streaming = False
+
+        if delete_empty_failure and final_error == EMPTY_PROVIDER_RESPONSE_ERROR:
+            state.content = message.content
+            state.task_status = message.task_status
+            state.artifact = None
+            state.deployment = None
+            state.failed = True
+            state.error = final_error
+            await self._delete_message_and_broadcast(db_session, session.id, message)
+            return state
 
         await self._touch_session(session, message.content)
         await self._commit_and_broadcast_message(db_session, session.id, message)
@@ -2557,6 +2569,24 @@ class AgentDispatcher:
         if hasattr(db_session, "commit"):
             await db_session.commit()
         await self._broadcast(db_session, session_id, payload)
+
+    async def _delete_message_and_broadcast(
+        self,
+        db_session: AsyncSession,
+        session_id: int,
+        message: ChatMessage,
+    ) -> None:
+        message_id = message.id
+        await db_session.delete(message)
+        if hasattr(db_session, "commit"):
+            await db_session.commit()
+        else:
+            await db_session.flush()
+        await self._broadcast(
+            db_session,
+            session_id,
+            {"type": "message_deleted", "session_id": session_id, "id": message_id},
+        )
 
     async def broadcast_synthetic(
         self,

@@ -229,7 +229,7 @@ class TaskGraphExecutor:
         await self._emit_status(task, TaskStatus.RUNNING, None)
         prompt = build_worker_prompt(task, self.goal, previous_results, self.history)
         try:
-            reply = await self._stream_task_reply(task, prompt)
+            reply = await self._stream_task_reply(task, prompt, delete_empty_failure=True)
             if self._should_retry_empty_reply(reply):
                 retry_prompt = [
                     *prompt,
@@ -329,7 +329,13 @@ class TaskGraphExecutor:
                 error=message,
             )
 
-    async def _stream_task_reply(self, task: Task, prompt: list[dict[str, Any]]) -> Any:
+    async def _stream_task_reply(
+        self,
+        task: Task,
+        prompt: list[dict[str, Any]],
+        *,
+        delete_empty_failure: bool = False,
+    ) -> Any:
         async with self.session_factory() as branch_db:
             reply = await self.dispatcher._stream_agent_reply(
                 session=self.session,
@@ -338,6 +344,7 @@ class TaskGraphExecutor:
                 user_content="",
                 db_session=branch_db,
                 task_id=task.id,
+                delete_empty_failure=delete_empty_failure,
             )
             await _finalize_session(branch_db)
         return reply

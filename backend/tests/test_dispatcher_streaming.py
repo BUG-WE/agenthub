@@ -35,6 +35,10 @@ class _FakeDbSession:
     async def commit(self):
         self.commits += 1
 
+    async def delete(self, obj):
+        if obj in self._objects:
+            self._objects.remove(obj)
+
     async def execute(self, stmt):
         entity = None
         descriptions = getattr(stmt, "column_descriptions", None) or []
@@ -189,6 +193,36 @@ def test_stream_agent_reply_marks_empty_provider_response_as_failed(monkeypatch)
         assert "empty response" in state.error
         assert "empty response" in state.content
         assert manager.payloads[-1]["task_status"]["kind"] == "agent_error"
+
+    _run(run())
+
+
+def test_stream_agent_reply_can_delete_retriable_empty_provider_response(monkeypatch):
+    async def run():
+        async def fake_stream(_messages, _agent):
+            if False:
+                yield ""
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="qwen3,6",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "qwen3,6", "avatar": "Q", "provider": "openai_compatible"},
+            delete_empty_failure=True,
+        )
+
+        assert state.failed is True
+        assert "empty response" in state.error
+        assert db_session._objects == []
+        assert manager.payloads[-1]["type"] == "message_deleted"
+        assert manager.payloads[-1]["id"] == 1
 
     _run(run())
 
