@@ -1,7 +1,13 @@
 import unittest
+import asyncio
 from datetime import datetime
 
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from backend.models import Base
 from backend.models import ChatMessage
+from backend.models import ChatSession
+from backend.routers.sessions import get_messages
 from backend.schemas import serialize_message, serialize_reply_snapshot
 
 
@@ -63,6 +69,66 @@ class RegenerateRangeTests(unittest.TestCase):
         removed = [message.id for message in [user, first, target, later] if message.session_id == 1 and message.id >= cutoff_id]
 
         self.assertEqual(removed, [2, 3, 4])
+
+
+class PinnedMessageScopeTests(unittest.TestCase):
+    def test_single_agent_pins_are_shared_across_tasks(self):
+        async def run():
+            engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+            session_factory = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            try:
+                async with session_factory() as db_session:
+                    bugwe_first = ChatSession(name="BugWe task 1", type="single", agents=["BugWe"])
+                    bugwe_second = ChatSession(name="BugWe task 2", type="single", agents=["BugWe"])
+                    qwen_task = ChatSession(name="Qwen task", type="single", agents=["Qwen"])
+                    group_chat = ChatSession(name="Group", type="group", agents=["Orchestrator", "BugWe"])
+                    db_session.add_all([bugwe_first, bugwe_second, qwen_task, group_chat])
+                    await db_session.flush()
+
+                    pinned_at = datetime(2026, 6, 10, 12, 0, 0)
+                    db_session.add_all([
+                        ChatMessage(
+                            session_id=bugwe_first.id,
+                            sender="User",
+                            avatar="U",
+                            content="BugWe shared memory",
+                            is_user=True,
+                            pinned=True,
+                            pinned_at=pinned_at,
+                        ),
+                        ChatMessage(
+                            session_id=qwen_task.id,
+                            sender="User",
+                            avatar="U",
+                            content="Qwen private memory",
+                            is_user=True,
+                            pinned=True,
+                            pinned_at=pinned_at,
+                        ),
+                        ChatMessage(
+                            session_id=group_chat.id,
+                            sender="User",
+                            avatar="U",
+                            content="Group-local memory",
+                            is_user=True,
+                            pinned=True,
+                            pinned_at=pinned_at,
+                        ),
+                    ])
+                    await db_session.commit()
+
+                    shared = await get_messages(bugwe_second.id, query="", pinned=True, db_session=db_session)
+                    self.assertEqual([message["content"] for message in shared], ["BugWe shared memory"])
+                    self.assertEqual(shared[0]["session_name"], "BugWe task 1")
+
+                    group_only = await get_messages(group_chat.id, query="", pinned=True, db_session=db_session)
+                    self.assertEqual([message["content"] for message in group_only], ["Group-local memory"])
+            finally:
+                await engine.dispose()
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

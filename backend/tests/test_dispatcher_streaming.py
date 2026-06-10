@@ -165,6 +165,34 @@ def test_stream_agent_reply_marks_provider_error_as_failed(monkeypatch):
     _run(run())
 
 
+def test_stream_agent_reply_marks_empty_provider_response_as_failed(monkeypatch):
+    async def run():
+        async def fake_stream(_messages, _agent):
+            if False:
+                yield ""
+
+        monkeypatch.setattr(dispatcher_module, "call_llm_stream_for_agent", fake_stream)
+        manager = _Manager()
+        db_session = _FakeDbSession()
+        dispatcher = AgentDispatcher(manager)
+
+        state = await dispatcher._stream_agent_reply(
+            session=_Session(),
+            model_name="qwen3,6",
+            history=[],
+            user_content="",
+            db_session=db_session,
+            agent_override={"name": "qwen3,6", "avatar": "Q", "provider": "openai_compatible"},
+        )
+
+        assert state.failed is True
+        assert "empty response" in state.error
+        assert "empty response" in state.content
+        assert manager.payloads[-1]["task_status"]["kind"] == "agent_error"
+
+    _run(run())
+
+
 def test_stream_agent_reply_marks_same_filename_artifact_as_modified(monkeypatch):
     async def run():
         old_html = "\n".join(

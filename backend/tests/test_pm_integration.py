@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -41,6 +42,8 @@ class _Reply:
     content: str
     artifact: dict | None = None
     deployment: dict | None = None
+    failed: bool = False
+    error: str | None = None
 
 
 class _Manager:
@@ -145,8 +148,11 @@ def _task_plan_message_ids(payloads):
     return [payload["id"] for payload in payloads if payload.get("kind") == "task_plan"]
 
 
-def _compile_replies(plan_json=SINGLE_PLAN, graph_json=GRAPH_SINGLE, worker_reply="worker done"):
-    return [graph_json, plan_json, worker_reply]
+def _compile_replies(plan_json=SINGLE_PLAN, graph_json=GRAPH_SINGLE, worker_reply="worker done", retry_reply=None):
+    replies = [graph_json, plan_json, worker_reply]
+    if retry_reply is not None:
+        replies.append(retry_reply)
+    return replies
 
 
 def test_flag_off_uses_legacy(monkeypatch):
@@ -211,7 +217,7 @@ def test_single_empty_worker_reply_marks_task_failed(monkeypatch):
         async def scenario(db_session, session):
             monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
             manager = _Manager()
-            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply=""))
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply="", retry_reply=""))
 
             await dispatcher._run_group_flow(session, [], "please answer this", db_session)
 
@@ -221,6 +227,29 @@ def test_single_empty_worker_reply_marks_task_failed(monkeypatch):
             assert summary["completion_rate"] == 0
             failure = next(payload for payload in manager.payloads if (payload.get("meta") or {}).get("subtype") == "failure")
             assert "no content or artifact" in failure["content"]
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_single_empty_worker_reply_retries_and_recovers(monkeypatch):
+    async def run():
+        async def scenario(db_session, session):
+            monkeypatch.setenv("AGENTHUB_USE_PM_SCHEDULER", "true")
+            manager = _Manager()
+            dispatcher = _Dispatcher(manager=manager, replies=_compile_replies(worker_reply="", retry_reply="worker done"))
+
+            await dispatcher._run_group_flow(session, [], "please answer this", db_session)
+
+            assert _task_plan_statuses(manager.payloads) == ["pending", "running", "ok"]
+            summary = next(payload["meta"] for payload in manager.payloads if (payload.get("meta") or {}).get("subtype") == "summary")
+            assert summary["counts"]["failed"] == 0
+            assert summary["completion_rate"] == 100
+            worker_calls = [call for call in dispatcher.stream_calls if not call["synthetic"]]
+            assert len(worker_calls) == 2
+            retry_prompt = "\n".join(message["content"] for message in worker_calls[1]["history"])
+            assert "previous response for this subtask was empty" in retry_prompt
 
         await _with_db(scenario)
 
@@ -352,6 +381,56 @@ def test_pm_pinned_context_survives_recent_window(monkeypatch):
             assert "PINNED_MEMORY: product name is Atlas" in worker_prompt
             assert "STALE_UNPINNED_MEMORY" not in worker_prompt
             assert worker_prompt.count("PINNED_MEMORY") == 1
+
+        await _with_db(scenario)
+
+    _run(run())
+
+
+def test_single_agent_uses_pins_from_other_tasks():
+    async def run():
+        async def scenario(db_session, session):
+            first = ChatSession(name="Qwen task 1", type="single", agents=["Qwen"])
+            second = ChatSession(name="Qwen task 2", type="single", agents=["Qwen"])
+            other = ChatSession(name="BugWe task", type="single", agents=["BugWe"])
+            db_session.add_all([first, second, other])
+            await db_session.flush()
+            db_session.add_all([
+                ChatMessage(
+                    session_id=first.id,
+                    sender="User",
+                    avatar="U",
+                    content="PINNED_QWEN_MEMORY: release codename is Atlas",
+                    is_user=True,
+                    pinned=True,
+                    pinned_at=datetime(2026, 6, 10, 10, 0, 0),
+                ),
+                ChatMessage(
+                    session_id=other.id,
+                    sender="User",
+                    avatar="U",
+                    content="PINNED_BUGWE_MEMORY: should not leak",
+                    is_user=True,
+                    pinned=True,
+                    pinned_at=datetime(2026, 6, 10, 10, 1, 0),
+                ),
+                ChatMessage(
+                    session_id=second.id,
+                    sender="User",
+                    avatar="U",
+                    content="Use the remembered codename",
+                    is_user=True,
+                ),
+            ])
+            await db_session.commit()
+
+            dispatcher = _Dispatcher(replies=["done"])
+            await dispatcher.handle_message(second.id, "Use the remembered codename", db_session)
+
+            prompt_text = "\n".join(message["content"] for message in dispatcher.stream_calls[0]["history"])
+            assert "[Pinned context]" in prompt_text
+            assert "PINNED_QWEN_MEMORY" in prompt_text
+            assert "PINNED_BUGWE_MEMORY" not in prompt_text
 
         await _with_db(scenario)
 

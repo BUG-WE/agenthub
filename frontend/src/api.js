@@ -91,6 +91,16 @@ export async function updateMessageArtifact(messageId, artifact) {
   return res.json()
 }
 
+export async function fetchPinnedMessages(options = {}) {
+  const params = new URLSearchParams()
+  if (options.sessionId) params.set('session_id', String(options.sessionId))
+  if (options.agent) params.set('agent', options.agent)
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  const res = await fetch(`${API_BASE}/messages/pinned${suffix}`)
+  if (!res.ok) throw new Error(`Failed to fetch pinned messages: ${res.status}`)
+  return res.json()
+}
+
 export async function updateMessage(messageId, updates) {
   const res = await fetch(`${API_BASE}/messages/${messageId}`, {
     method: 'PATCH',

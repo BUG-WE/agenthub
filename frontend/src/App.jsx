@@ -171,6 +171,10 @@ function findArtifactForDeployment(messages, deployment) {
 function normalizeMessage(message) {
   return {
     id: message.id,
+    sessionId: message.session_id || null,
+    sessionName: message.session_name || null,
+    sessionType: message.session_type || null,
+    sessionAgents: message.session_agents || [],
     sender: message.sender,
     avatar: message.avatar,
     content: message.content,
@@ -334,6 +338,9 @@ export default function App() {
   const [drawerArtifact, setDrawerArtifact] = useState(null)
   const [drawerInitialTab, setDrawerInitialTab] = useState('preview')
   const [settingsPanelRequest, setSettingsPanelRequest] = useState(null)
+  // Jump-to-message request from the settings pinned-message manager; carries
+  // a unique id so ChatPanel can react once per click even for the same target.
+  const [messageJumpRequest, setMessageJumpRequest] = useState(null)
   const [expandedAgentId, setExpandedAgentId] = useState('bugwe')
   const [dashboardByAgent, setDashboardByAgent] = useState({})
   const [dashboardLoading, setDashboardLoading] = useState(false)
@@ -1078,6 +1085,16 @@ export default function App() {
     }
   }
 
+  const handleJumpToPinnedMessage = (sessionId, messageId) => {
+    if (!sessionId || !messageId) return
+    const cached = messagesBySession[sessionId] || []
+    if (!cached.some(message => message.id === messageId)) {
+      fetchedRef.current.delete(sessionId)
+    }
+    handleSelectSession(sessionId)
+    setMessageJumpRequest({ sessionId, messageId, id: Date.now() })
+  }
+
   const handleRegenerateMessage = async (message) => {
     if (!activeSessionId || !message?.id) return
     try {
@@ -1161,6 +1178,7 @@ export default function App() {
         onRestoreSession={handleRestoreSession}
         onTogglePinSession={handleTogglePinSession}
         onDeleteSession={handleDeleteSession}
+        onJumpToMessage={handleJumpToPinnedMessage}
         settingsPanelRequest={settingsPanelRequest}
       />
       {activeAgent ? (
@@ -1202,7 +1220,9 @@ export default function App() {
           onResendMessage={handleResendMessage}
           onCancelGeneration={handleCancelGeneration}
           onSearchMessages={handleSearchMessages}
+          onJumpToSourceMessage={handleJumpToPinnedMessage}
           onOpenTools={handleOpenTools}
+          jumpRequest={messageJumpRequest}
         />
       )}
       <ArtifactDrawer

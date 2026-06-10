@@ -837,7 +837,9 @@ export default function ChatPanel({
   onResendMessage,
   onCancelGeneration,
   onSearchMessages,
+  onJumpToSourceMessage,
   onOpenTools,
+  jumpRequest,
 }) {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState([])
@@ -1104,6 +1106,19 @@ export default function ChatPanel({
     window.setTimeout(() => setHighlightedMessageId(current => current === messageId ? null : current), 1600)
   }, [])
 
+  // External jump request (e.g. the settings pinned-message manager). Waits
+  // until the target session's history is loaded so the anchor element exists,
+  // and runs once per request id.
+  const handledJumpRef = useRef(null)
+  useEffect(() => {
+    if (!jumpRequest?.id || handledJumpRef.current === jumpRequest.id) return
+    if (!session || session.id !== jumpRequest.sessionId) return
+    const exists = (session.messages || []).some(message => message.id === jumpRequest.messageId)
+    if (!exists) return
+    handledJumpRef.current = jumpRequest.id
+    jumpToMessage(jumpRequest.messageId)
+  }, [jumpRequest?.id, session?.id, session?.messages, jumpToMessage])
+
   const handleMessagesScroll = useCallback(() => {
     const container = messagesScrollRef.current
     if (!container) return
@@ -1140,6 +1155,16 @@ export default function ChatPanel({
       setSearching(false)
     }
   }
+
+  const jumpToSearchResult = useCallback((result) => {
+    const resultSessionId = result?.sessionId || session?.id
+    if (!result?.id || !resultSessionId) return
+    if (resultSessionId !== session?.id) {
+      onJumpToSourceMessage?.(resultSessionId, result.id)
+      return
+    }
+    jumpToMessage(result.id)
+  }, [jumpToMessage, onJumpToSourceMessage, session?.id])
 
   // Paste an image straight from clipboard (e.g. snipping tool) — feels native
   // and saves the user a "save as → re-upload" round trip.
@@ -1299,8 +1324,7 @@ export default function ChatPanel({
                 )}
               </div>
             </div>
-            {isGroup && (
-              <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2">
                 <button
                   onClick={() => setShowSearch(prev => !prev)}
                   className={`p-2 rounded-lg border transition-all shrink-0 ${
@@ -1312,6 +1336,7 @@ export default function ChatPanel({
                 >
                   <Search size={16} />
                 </button>
+                {isGroup && (
                 <button
                   onClick={() => {
                     // Only one right-slot panel can be open at a time.
@@ -1332,8 +1357,8 @@ export default function ChatPanel({
               >
                 <Info size={16} />
                 </button>
+                )}
               </div>
-            )}
           </div>
         </div>
 
@@ -1377,7 +1402,7 @@ export default function ChatPanel({
                   onKeyDown={event => {
                     if (event.key === 'Enter') runSearch()
                   }}
-                  placeholder="搜索群聊消息"
+                  placeholder={searchPinnedOnly ? '搜索共享 Pin 记忆' : '搜索消息'}
                   className="w-full rounded-lg border border-[#dee0e3] bg-[#f8f9fb] py-2 pl-8 pr-3 text-[13px] text-slate-700 outline-none focus:border-[#3370ff] focus:ring-1 focus:ring-blue-100"
                 />
               </div>
@@ -1408,12 +1433,17 @@ export default function ChatPanel({
                     <button
                       key={result.id}
                       type="button"
-                      onClick={() => jumpToMessage(result.id)}
+                      onClick={() => jumpToSearchResult(result)}
                       className="w-full border-b border-[#eef0f3] px-3 py-2 text-left last:border-b-0 hover:bg-white"
                     >
                       <div className="flex items-center gap-2 text-[12px] font-medium text-slate-600">
                         {result.pinned && <Pin size={11} className="text-[#3370ff]" />}
                         <span>{result.sender}</span>
+                        {(result.sessionId || session.id) !== session.id && (
+                          <span className="ml-auto max-w-[180px] truncate rounded bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-400">
+                            {result.sessionName || `Task ${result.sessionId}`}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 truncate text-[12px] text-slate-400">{result.content || '[产物/附件]'}</div>
                     </button>

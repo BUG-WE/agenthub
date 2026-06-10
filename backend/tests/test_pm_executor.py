@@ -54,6 +54,7 @@ class _Dispatcher:
         self.fail = set(fail or [])
         self.failed_reply = set()
         self.empty_reply = set()
+        self.empty_once = set()
         self.calls = []
         self.started = {}
         self.finished = {}
@@ -78,6 +79,9 @@ class _Dispatcher:
         self.finished[model_name] = time.perf_counter()
         if model_name in self.failed_reply:
             return _Reply(content=f"{model_name} provider error", failed=True, error=f"{model_name} provider error")
+        if model_name in self.empty_once:
+            self.empty_once.remove(model_name)
+            return _Reply(content="")
         if model_name in self.empty_reply:
             return _Reply(content="")
         return _Reply(content=f"{model_name} output")
@@ -338,6 +342,24 @@ def test_empty_reply_marks_task_failed():
         assert results["t1"].status is TaskStatus.FAILED
         assert "no content or artifact" in results["t1"].error
         assert dispatcher.notes[-1]["meta"]["status"] == "failed"
+
+    _run(run())
+
+
+def test_empty_reply_retries_once_and_uses_second_result():
+    async def run():
+        dispatcher = _Dispatcher()
+        dispatcher.empty_once.add("Qwen")
+        executor = TaskGraphExecutor(dispatcher, _Session(), _SessionFactory(), "goal")
+
+        results = await executor.run_once([_task("t1", "Qwen")])
+
+        assert results["t1"].status is TaskStatus.OK
+        assert results["t1"].content == "Qwen output"
+        assert [call["model_name"] for call in dispatcher.calls] == ["Qwen", "Qwen"]
+        retry_prompt = "\n".join(message["content"] for message in dispatcher.calls[1]["history"])
+        assert "previous response for this subtask was empty" in retry_prompt
+        assert not dispatcher.notes
 
     _run(run())
 

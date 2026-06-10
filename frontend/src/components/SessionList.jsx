@@ -589,6 +589,7 @@ export default function SessionList({
   onRestoreSession,
   onTogglePinSession,
   onDeleteSession,
+  onJumpToMessage,
   settingsPanelRequest = 0,
 }) {
   const [search, setSearch] = useState('')
@@ -888,6 +889,10 @@ export default function SessionList({
         onReset={handleResetPlatformSettings}
         onClose={() => setShowSettingsPanel(false)}
         onAddAgent={openAddAgentFromSettings}
+        onJumpToMessage={(sessionId, messageId) => {
+          setShowSettingsPanel(false)
+          onJumpToMessage?.(sessionId, messageId)
+        }}
       />
 
       {showCreateModal && (

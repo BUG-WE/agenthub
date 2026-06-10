@@ -1,5 +1,6 @@
-import { Bell, Bot, Check, ChevronLeft, Copy, Database, LayoutList, MonitorCog, PanelLeft, RotateCcw, Sparkles, X } from 'lucide-react'
+import { Bell, Bot, Check, ChevronLeft, Copy, Database, ExternalLink, LayoutList, Loader2, MonitorCog, PanelLeft, Pin, PinOff, RotateCcw, Sparkles, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { fetchPinnedMessages, updateMessage } from '../api'
 import { ToolManagerSettings } from './ToolManagerPanel'
 
 export const DEFAULT_PLATFORM_SETTINGS = {
@@ -134,6 +135,12 @@ const SETTINGS_MENU = [
     icon: MonitorCog,
   },
   {
+    id: 'pins',
+    title: '置顶消息',
+    description: '查看、跳转与取消置顶',
+    icon: Pin,
+  },
+  {
     id: 'interface',
     title: '界面偏好',
     description: '侧栏、状态与未读',
@@ -158,6 +165,125 @@ const SETTINGS_MENU = [
     icon: Sparkles,
   },
 ]
+
+function formatPinnedTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = n => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function pinnedMessagePreview(message) {
+  const content = String(message?.content || '').trim()
+  if (content) return content
+  const artifact = message?.artifact
+  const items = artifact?.type === 'collection' ? artifact.items || [] : artifact ? [artifact] : []
+  const filename = items.map(item => item?.filename || item?.title).filter(Boolean)[0]
+  if (filename) return `[产物] ${filename}`
+  return '（无文本内容）'
+}
+
+function PinnedMessagesSettings({ active, onJumpToMessage }) {
+  const [items, setItems] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState(null)
+
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    setLoading(true)
+    setError('')
+    fetchPinnedMessages()
+      .then(data => {
+        if (!cancelled) setItems(Array.isArray(data) ? data : [])
+      })
+      .catch(() => {
+        if (!cancelled) setError('置顶消息加载失败，请稍后重试')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [active])
+
+  const unpin = async (message) => {
+    setBusyId(message.id)
+    setError('')
+    try {
+      await updateMessage(message.id, { pinned: false })
+      setItems(prev => prev.filter(item => item.id !== message.id))
+    } catch (err) {
+      setError('取消置顶失败，请稍后重试')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex items-center justify-between px-1">
+        <div className="flex items-center gap-2">
+          <Pin size={14} className="text-slate-400" />
+          <h3 className="text-[12px] font-semibold text-slate-600">已置顶的消息</h3>
+        </div>
+        <span className="text-[11px] text-slate-400">{loading ? '' : `共 ${items.length} 条`}</span>
+      </div>
+      {error && (
+        <div className="rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-[12px] text-red-500">{error}</div>
+      )}
+      <div className="overflow-hidden rounded-lg border border-[#dee0e3] bg-white">
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 px-3 py-10 text-[12px] text-slate-400">
+            <Loader2 size={14} className="animate-spin" />
+            正在加载置顶消息…
+          </div>
+        ) : items.length === 0 ? (
+          <div className="px-3 py-10 text-center">
+            <Pin size={20} className="mx-auto mb-2 text-slate-300" />
+            <div className="text-[13px] font-medium text-slate-500">暂无置顶消息</div>
+            <div className="mt-1 text-[11px] text-slate-400">在聊天中通过消息的「置顶」操作收藏重要内容</div>
+          </div>
+        ) : (
+          items.map(message => (
+            <div key={message.id} className="border-b border-[#eef0f3] px-3 py-3 last:border-b-0">
+              <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                <span className="max-w-[160px] truncate rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-500">
+                  {message.session_name || `会话 ${message.session_id}`}
+                </span>
+                <span className="truncate">{message.is_user ? '我' : message.sender}</span>
+                <span className="ml-auto shrink-0">{formatPinnedTime(message.pinned_at || message.created_at)}</span>
+              </div>
+              <div className="mt-1.5 break-words text-[13px] leading-5 text-slate-700 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden">
+                {pinnedMessagePreview(message)}
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onJumpToMessage?.(message.session_id, message.id)}
+                  className="flex items-center gap-1 rounded-md border border-[#dee0e3] px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:border-[#3370ff] hover:text-[#3370ff]"
+                >
+                  <ExternalLink size={11} />
+                  跳转查看
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === message.id}
+                  onClick={() => unpin(message)}
+                  className="flex items-center gap-1 rounded-md border border-[#dee0e3] px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:border-red-300 hover:text-red-500 disabled:opacity-50"
+                >
+                  {busyId === message.id ? <Loader2 size={11} className="animate-spin" /> : <PinOff size={11} />}
+                  取消置顶
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
 
 function MenuItem({ item, active, onClick }) {
   const Icon = item.icon
@@ -192,6 +318,7 @@ export default function PlatformSettingsPanel({
   onReset,
   onClose,
   onAddAgent,
+  onJumpToMessage,
 }) {
   const [copyStatus, setCopyStatus] = useState('')
   const [activeSection, setActiveSection] = useState('tools')
@@ -293,6 +420,13 @@ export default function PlatformSettingsPanel({
               <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 xl:px-6 xl:py-6">
                 {activeSection === 'tools' && (
                   <ToolManagerSettings active={open && activeSection === 'tools'} />
+                )}
+
+                {activeSection === 'pins' && (
+                  <PinnedMessagesSettings
+                    active={open && activeSection === 'pins'}
+                    onJumpToMessage={onJumpToMessage}
+                  />
                 )}
 
                 {activeSection === 'interface' && (

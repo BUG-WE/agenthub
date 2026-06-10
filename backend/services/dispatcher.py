@@ -28,7 +28,14 @@ from ..models import AppSetting, ChatMessage, ChatSession, CustomAgent, ToolCall
 from ..schemas import avatar_for_sender, serialize_message
 from .artifacts import ARTIFACT_SYSTEM_PROMPT, content_with_artifact_context, extract_thinking, parse_agent_output, stream_agent_output
 from .pm.compat import parse_plan_json, parse_task_graph_json
-from .pm.executor import TaskResult, TaskStatus, build_worker_prompt
+from .pm.executor import (
+    EMPTY_PROVIDER_RESPONSE_ERROR,
+    EMPTY_REPLY_MESSAGE,
+    EMPTY_REPLY_RETRY_PROMPT,
+    TaskResult,
+    TaskStatus,
+    build_worker_prompt,
+)
 from .pm.flags import use_pm_scheduler
 from .pm.prompts.router import build_router_messages, build_router_system_prompt
 from .pm.prompts.task_graph import build_task_graph_messages, build_task_graph_system_prompt
@@ -116,6 +123,7 @@ _ARTIFACT_PROTOCOL_FAILED_MESSAGE = (
     "\u672a\u751f\u6210\u53ef\u9884\u89c8\u4ea7\u7269\u3002\u8bf7\u91cd\u8bd5\uff0c"
     "\u6216\u8ba9\u6211\u7ee7\u7eed\u751f\u6210\u5b8c\u6574\u4ee3\u7801\u3002"
 )
+_EMPTY_PROVIDER_RESPONSE_MESSAGE = "Provider returned an empty response. Please retry this task."
 _PROVIDER_ERROR_MARKERS = (
     " API 错误:",
     " API 閿欒:",
@@ -1031,6 +1039,7 @@ class AgentDispatcher:
             await self._run_group_flow(session, history, user_content, db_session)
         else:
             agents = list(session.agents or []) or ["BugWe"]
+            history = await self._with_agent_pinned_context(db_session, session, agents[0], history, user_content)
             await self._run_single_flow(session, history, user_content, agents[0], db_session)
 
         await db_session.commit()
@@ -1254,6 +1263,23 @@ class AgentDispatcher:
                     db_session=db_session,
                     task_id=task.id,
                 )
+                if self._should_retry_pm_empty_reply(reply):
+                    retry_prompt = [
+                        *prompt,
+                        {
+                            "role": "system",
+                            "content": EMPTY_REPLY_RETRY_PROMPT,
+                            "sender": "AgentHub",
+                        },
+                    ]
+                    reply = await self._stream_agent_reply(
+                        session=session,
+                        model_name=task.assignee,
+                        history=retry_prompt,
+                        user_content="",
+                        db_session=db_session,
+                        task_id=task.id,
+                    )
             except Exception as exc:
                 message = str(exc)
                 await update_current_task_status(task, TaskStatus.FAILED, message)
@@ -1330,8 +1356,8 @@ class AgentDispatcher:
                     meta=summary_meta,
                 )
                 return
-            if not str(reply.content or "").strip() and not reply.artifact and not reply.deployment:
-                message = "Agent returned no content or artifact."
+            if self._pm_reply_is_empty(reply):
+                message = EMPTY_REPLY_MESSAGE
                 await update_current_task_status(task, TaskStatus.FAILED, message)
                 await self.broadcast_note(
                     session,
@@ -1609,8 +1635,16 @@ class AgentDispatcher:
             # artifact; the failed step stays visible in the tool timeline but
             # must not mark the whole message as failed.
             tool_error = None
-        final_error = reply_error or tool_error or cli_error or protocol_error
-        message.content = _ARTIFACT_PROTOCOL_FAILED_MESSAGE if protocol_error else parsed.content
+        empty_error = None
+        if not str(parsed.content or "").strip() and not final_artifact and not final_deployment:
+            empty_error = EMPTY_PROVIDER_RESPONSE_ERROR
+        final_error = reply_error or tool_error or cli_error or protocol_error or empty_error
+        if protocol_error:
+            message.content = _ARTIFACT_PROTOCOL_FAILED_MESSAGE
+        elif empty_error:
+            message.content = _EMPTY_PROVIDER_RESPONSE_MESSAGE
+        else:
+            message.content = parsed.content
         message.task_status = self._failure_task_status(final_error) if final_error else None
         if final_artifact:
             await self._apply_existing_artifact_delta(db_session, session.id, message.id, final_artifact)
@@ -2071,6 +2105,17 @@ class AgentDispatcher:
         if any(marker in head for marker in _PROVIDER_ERROR_MARKERS):
             return _trim_prompt_text(text, 900)
         return None
+
+    def _pm_reply_is_empty(self, reply: Any) -> bool:
+        return (
+            not str(getattr(reply, "content", "") or "").strip()
+            and not getattr(reply, "artifact", None)
+            and not getattr(reply, "deployment", None)
+        )
+
+    def _should_retry_pm_empty_reply(self, reply: Any) -> bool:
+        error = str(getattr(reply, "error", "") or "")
+        return self._pm_reply_is_empty(reply) or error == EMPTY_PROVIDER_RESPONSE_ERROR
 
     def _failure_task_status(self, error: str) -> dict[str, Any]:
         return {
@@ -2605,6 +2650,68 @@ class AgentDispatcher:
         )
         result = await db_session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def _with_agent_pinned_context(
+        self,
+        db_session: AsyncSession,
+        session: ChatSession,
+        agent_name: str,
+        history: list[dict[str, Any]],
+        user_content: str,
+    ) -> list[dict[str, Any]]:
+        """Pins act as the agent's memory, not the task's: for single-agent
+        chats the pinned-context block also carries pins from this agent's
+        other single sessions, so a fact pinned in one task is remembered in
+        the next. Group-session pins stay local to their conversation."""
+        shared = await self._load_agent_pinned_history(db_session, agent_name, exclude_session_id=session.id)
+        if not shared:
+            return history
+        # Shared pins go first so the newest-first compaction keeps the
+        # current session's own pins when the context budget runs out.
+        block = _pinned_context_prompt_message([*shared, *history], user_content)
+        if block is None:
+            return history
+        return [block, *history]
+
+    async def _load_agent_pinned_history(
+        self,
+        db_session: AsyncSession,
+        agent_name: str,
+        *,
+        exclude_session_id: int,
+    ) -> list[dict[str, Any]]:
+        stmt = (
+            select(ChatMessage, ChatSession)
+            .join(ChatSession, ChatMessage.session_id == ChatSession.id)
+            .where(
+                ChatMessage.pinned.is_(True),
+                ChatMessage.session_id != exclude_session_id,
+                ChatSession.type == "single",
+            )
+            .order_by(ChatMessage.pinned_at.desc(), ChatMessage.id.desc())
+        )
+        result = await db_session.execute(stmt)
+        shared: list[dict[str, Any]] = []
+        for message, chat_session in result.all():
+            if agent_name not in (chat_session.agents or []):
+                continue
+            shared.append(
+                {
+                    "id": message.id,
+                    "role": "user" if message.is_user else "assistant",
+                    # Plain content only — foreign artifacts would bloat the
+                    # pinned block and leak another task's deliverables.
+                    "content": str(message.content or ""),
+                    "sender": message.sender,
+                    "kind": message.kind or "message",
+                    "pinned": True,
+                    "pinned_at": message.pinned_at,
+                    "attachments": [],
+                }
+            )
+            if len(shared) >= _PINNED_CONTEXT_MESSAGE_LIMIT:
+                break
+        return list(reversed(shared))
 
     async def _load_session_messages(self, db_session: AsyncSession, session_id: int) -> list[dict[str, Any]]:
         stmt = select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())

@@ -14,6 +14,16 @@ from ..artifacts import content_with_artifact_context
 from .schema import Task
 
 
+EMPTY_REPLY_MESSAGE = "Agent returned no content or artifact."
+EMPTY_PROVIDER_RESPONSE_ERROR = "Provider returned an empty response with no visible content, artifact, or deployment."
+EMPTY_REPLY_RETRY_PROMPT = (
+    "Your previous response for this subtask was empty. "
+    "Return the completed subtask result directly now. "
+    "If the subtask asks for an outline, checklist, summary, or prose, answer in plain text. "
+    "If it asks for a deliverable file, include an AgentHub artifact."
+)
+
+
 class PMRuntimeError(Exception):
     """Raised when the task graph cannot be executed."""
 
@@ -219,16 +229,17 @@ class TaskGraphExecutor:
         await self._emit_status(task, TaskStatus.RUNNING, None)
         prompt = build_worker_prompt(task, self.goal, previous_results, self.history)
         try:
-            async with self.session_factory() as branch_db:
-                reply = await self.dispatcher._stream_agent_reply(
-                    session=self.session,
-                    model_name=task.assignee,
-                    history=prompt,
-                    user_content="",
-                    db_session=branch_db,
-                    task_id=task.id,
-                )
-                await _finalize_session(branch_db)
+            reply = await self._stream_task_reply(task, prompt)
+            if self._should_retry_empty_reply(reply):
+                retry_prompt = [
+                    *prompt,
+                    {
+                        "role": "system",
+                        "content": EMPTY_REPLY_RETRY_PROMPT,
+                        "sender": "AgentHub",
+                    },
+                ]
+                reply = await self._stream_task_reply(task, retry_prompt)
             if getattr(reply, "failed", False):
                 message = str(getattr(reply, "error", "") or getattr(reply, "content", "") or "Agent reply failed")
                 async with self.session_factory() as branch_db:
@@ -255,8 +266,8 @@ class TaskGraphExecutor:
                     deployment=getattr(reply, "deployment", None),
                     error=message,
                 )
-            if not str(getattr(reply, "content", "") or "").strip() and not getattr(reply, "artifact", None) and not getattr(reply, "deployment", None):
-                message = "Agent returned no content or artifact."
+            if self._is_empty_reply(reply):
+                message = EMPTY_REPLY_MESSAGE
                 async with self.session_factory() as branch_db:
                     await self.dispatcher.broadcast_note(
                         self.session,
@@ -317,6 +328,32 @@ class TaskGraphExecutor:
                 deployment=None,
                 error=message,
             )
+
+    async def _stream_task_reply(self, task: Task, prompt: list[dict[str, Any]]) -> Any:
+        async with self.session_factory() as branch_db:
+            reply = await self.dispatcher._stream_agent_reply(
+                session=self.session,
+                model_name=task.assignee,
+                history=prompt,
+                user_content="",
+                db_session=branch_db,
+                task_id=task.id,
+            )
+            await _finalize_session(branch_db)
+        return reply
+
+    @staticmethod
+    def _is_empty_reply(reply: Any) -> bool:
+        return (
+            not str(getattr(reply, "content", "") or "").strip()
+            and not getattr(reply, "artifact", None)
+            and not getattr(reply, "deployment", None)
+        )
+
+    @classmethod
+    def _should_retry_empty_reply(cls, reply: Any) -> bool:
+        error = str(getattr(reply, "error", "") or "")
+        return cls._is_empty_reply(reply) or error == EMPTY_PROVIDER_RESPONSE_ERROR
 
     async def _emit_status(self, task: Task, status: TaskStatus, error: str | None) -> None:
         if self.status_callback is None:

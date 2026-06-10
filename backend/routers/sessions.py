@@ -71,6 +71,40 @@ async def _normalize_session_agents(
     return cleaned
 
 
+def _single_session_agent(session: ChatSession) -> str | None:
+    if session.type != "single":
+        return None
+    for name in list(session.agents or []):
+        clean = str(name).strip()
+        if clean:
+            return clean
+    return None
+
+
+def _pinned_scope_for_session(session: ChatSession):
+    agent_name = _single_session_agent(session)
+    if not agent_name:
+        return (ChatMessage.session_id == session.id,)
+    return (
+        ChatSession.type == "single",
+    )
+
+
+def _session_has_agent(session: ChatSession, agent_name: str | None) -> bool:
+    if not agent_name:
+        return True
+    return agent_name in [str(name).strip() for name in list(session.agents or [])]
+
+
+def _serialize_message_with_session(message: ChatMessage, session: ChatSession) -> dict[str, Any]:
+    return {
+        **serialize_message(message),
+        "session_name": session.name,
+        "session_type": session.type,
+        "session_agents": list(session.agents or []),
+    }
+
+
 @router.get("/sessions")
 async def list_sessions(db_session: AsyncSession = Depends(get_db_session)) -> list[dict[str, Any]]:
     stmt = select(ChatSession).order_by(
@@ -119,14 +153,29 @@ async def get_messages(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    stmt = select(ChatMessage).where(ChatMessage.session_id == session_id)
+    if pinned:
+        stmt = (
+            select(ChatMessage, ChatSession)
+            .join(ChatSession, ChatMessage.session_id == ChatSession.id)
+            .where(ChatMessage.pinned.is_(True), *_pinned_scope_for_session(session))
+        )
+    else:
+        stmt = select(ChatMessage).where(ChatMessage.session_id == session_id)
     if query.strip():
         like = f"%{query.strip()}%"
         stmt = stmt.where(or_(ChatMessage.content.ilike(like), ChatMessage.sender.ilike(like)))
     if pinned:
-        stmt = stmt.where(ChatMessage.pinned.is_(True))
-    stmt = stmt.order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        stmt = stmt.order_by(ChatMessage.pinned_at.desc(), ChatMessage.id.desc())
+    else:
+        stmt = stmt.order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
     result = await db_session.execute(stmt)
+    if pinned:
+        agent_name = _single_session_agent(session)
+        return [
+            _serialize_message_with_session(message, owner)
+            for message, owner in result.all()
+            if _session_has_agent(owner, agent_name)
+        ]
     return [serialize_message(message) for message in result.scalars().all()]
 
 
@@ -162,6 +211,39 @@ async def update_session(
     await db_session.commit()
     await db_session.refresh(session)
     return serialize_session(session)
+
+
+@router.get("/messages/pinned")
+async def get_pinned_messages(
+    session_id: int | None = Query(default=None),
+    agent: str = Query(default="", max_length=64),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[dict[str, Any]]:
+    filters: list[Any] = [ChatMessage.pinned.is_(True)]
+    if session_id is not None:
+        session = await db_session.get(ChatSession, session_id)
+        if session is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        agent_name = _single_session_agent(session)
+        filters.extend(_pinned_scope_for_session(session))
+    elif agent.strip():
+        agent_name = agent.strip()
+        filters.append(ChatSession.type == "single")
+    else:
+        agent_name = None
+
+    stmt = (
+        select(ChatMessage, ChatSession)
+        .join(ChatSession, ChatMessage.session_id == ChatSession.id)
+        .where(*filters)
+        .order_by(ChatMessage.pinned_at.desc(), ChatMessage.id.desc())
+    )
+    result = await db_session.execute(stmt)
+    return [
+        _serialize_message_with_session(message, session)
+        for message, session in result.all()
+        if _session_has_agent(session, agent_name)
+    ]
 
 
 @router.patch("/messages/{message_id}/artifact")
